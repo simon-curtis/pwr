@@ -84,6 +84,8 @@ public enum SyntaxKind
     ParenthesizedExpression,
     CommandExpression,
     MemberAccessExpression,
+    ArrayExpression,
+    HashtableExpression,
     GenericStatement,
     CompoundStatement,
     TokenGroup,

@@ -5,6 +5,91 @@ namespace Pwr.LanguageServer.Tests;
 public sealed class DocumentAnalyzerTests
 {
     [Test]
+    public async Task AnalyzeDocument_TypedFunction_InfersParametersMembersLoopAndReturnType()
+    {
+        const string text = """
+            function Expand-Vars {
+                param([string]$Text, [hashtable]$Vars)
+                foreach ($k in $Vars.Keys) { $Text = $Text.Replace('$(' + $k + ')', [string]$Vars[$k]) }
+                return $Text
+            }
+
+            Expand-Vars -Text '$(Name)' -Vars @{ Name = 'PWR' }
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///expand.ps1", text);
+        var function = analysis.GetHover(new LspPosition(0, 12)) ??
+            throw new InvalidOperationException("Function hover was not produced.");
+        var textParameter = analysis.GetHover(new LspPosition(1, 20)) ??
+            throw new InvalidOperationException("Text parameter hover was not produced.");
+        var varsParameter = analysis.GetHover(new LspPosition(1, 39)) ??
+            throw new InvalidOperationException("Vars parameter hover was not produced.");
+        var keys = analysis.GetHover(new LspPosition(2, 26)) ??
+            throw new InvalidOperationException("Keys property hover was not produced.");
+        var loopVariable = analysis.GetHover(new LspPosition(2, 14)) ??
+            throw new InvalidOperationException("Loop variable hover was not produced.");
+        var replace = analysis.GetHover(new LspPosition(2, 51)) ??
+            throw new InvalidOperationException("Replace method hover was not produced.");
+        var returnedText = analysis.GetHover(new LspPosition(3, 12)) ??
+            throw new InvalidOperationException("Return variable hover was not produced.");
+        var call = analysis.GetHover(new LspPosition(6, 4)) ??
+            throw new InvalidOperationException("Function call hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(function.Value).Contains("function Expand-Vars([string]$Text, [hashtable]$Vars): string");
+        await Assert.That(textParameter.Value).Contains("$Text: string");
+        await Assert.That(varsParameter.Value).Contains("$Vars: hashtable");
+        await Assert.That(keys.Value).Contains("Keys: ICollection");
+        await Assert.That(loopVariable.Value).Contains("$k: any");
+        await Assert.That(replace.Value).Contains("string Replace(string oldValue, string newValue)");
+        await Assert.That(returnedText.Value).Contains("$Text: string");
+        await Assert.That(call.Value).Contains("Returns: `string`");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_ArrayOfHashtables_InfersMergedDuckType()
+    {
+        const string text = """
+            $AuditSteps = @(
+                @{ Name = 'Clear FTP published files'; Type = 'ClearFtp' }
+                @{ Name = 'Generate DC audit + ref data'; Type = 'Sql'; Path = Join-Path $ArmDir '01.sql' }
+                @{ Name = 'Stage submissions to FTP'; Type = 'Ps1'; Path = Join-Path $ArmDir 'Stage.ps1'; PassAudit = $true }
+                @{ Name = 'Load sample data'; Type = 'Cmd'; Path = Join-Path $ArmDir 'Run.cmd'; SetAuditEnv = $true }
+            )
+            $AuditSteps
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///audit.ps1", text);
+        var assignment = analysis.GetHover(new LspPosition(0, 2)) ??
+            throw new InvalidOperationException("Assignment hover was not produced.");
+        var read = analysis.GetHover(new LspPosition(6, 2)) ??
+            throw new InvalidOperationException("Read hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(assignment.Value).Contains("Name: string");
+        await Assert.That(assignment.Value).Contains("Type: string");
+        await Assert.That(assignment.Value).Contains("Path?: string");
+        await Assert.That(assignment.Value).Contains("PassAudit?: bool");
+        await Assert.That(assignment.Value).Contains("SetAuditEnv?: bool");
+        await Assert.That(read.Value).IsEqualTo(assignment.Value);
+        await Assert.That(analysis.InlayHints.Single().Label).Contains("Path?: string");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_DuckTypedVariableMember_HasPropertyContext()
+    {
+        const string text = "$step = @{ Name = 'Run'; Path = Join-Path $PSScriptRoot 'Run.ps1' }\n$step.Path";
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///step.ps1", text);
+        var hover = analysis.GetHover(new LspPosition(1, 7)) ??
+            throw new InvalidOperationException("Property hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(hover.Value).Contains("Path: string");
+        await Assert.That(hover.Value).Contains("Duck-typed property");
+    }
+
+    [Test]
     public async Task GetLspPosition_UsesZeroBasedUtf16Coordinates()
     {
         var source = SourceText.From("😀\n$x = )");

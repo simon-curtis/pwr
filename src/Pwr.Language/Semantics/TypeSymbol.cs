@@ -1,12 +1,19 @@
 namespace Pwr.Language.Semantics;
 
-public sealed record TypeSymbol(string Name, Type ClrType)
+public sealed record TypePropertySymbol(string Name, TypeSymbol Type, bool IsOptional);
+
+public sealed record TypeSymbol(
+    string Name,
+    Type ClrType,
+    IReadOnlyList<TypePropertySymbol>? Properties = null,
+    TypeSymbol? ElementType = null)
 {
     public static TypeSymbol Any { get; } = new("any", typeof(object));
     public static TypeSymbol Bool { get; } = new("bool", typeof(bool));
     public static TypeSymbol Int { get; } = new("int", typeof(long));
     public static TypeSymbol String { get; } = new("string", typeof(string));
     public static TypeSymbol Null { get; } = new("null", typeof(object));
+    public static TypeSymbol Hashtable { get; } = new("hashtable", typeof(System.Collections.Hashtable));
     internal static TypeSymbol Error { get; } = new("<error>", typeof(object));
 
     public static TypeSymbol? Lookup(string name) => name.ToLowerInvariant() switch
@@ -15,6 +22,7 @@ public sealed record TypeSymbol(string Name, Type ClrType)
         "bool" or "boolean" => Bool,
         "int" or "int64" or "long" => Int,
         "string" => String,
+        "hashtable" => Hashtable,
         _ => null,
     };
 }

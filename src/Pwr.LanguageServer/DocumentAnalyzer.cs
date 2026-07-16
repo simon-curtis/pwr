@@ -116,6 +116,7 @@ public static class DocumentAnalyzer
 
         AddAutomaticVariableOccurrences(source, occurrences);
         AddBuiltInCommandOccurrences(source, occurrences);
+        PowerShellFunctionAnalyzer.AddOccurrences(source, occurrences);
 
         return new DocumentAnalysis(diagnostics, occurrences, hints);
     }
@@ -162,8 +163,83 @@ public static class DocumentAnalyzer
             BinaryExpressionSyntax binary => InferBinary(binary, variables, occurrences, source),
             CommandExpressionSyntax command => InferCommand(command, variables, occurrences, source),
             MemberAccessExpressionSyntax member => InferMemberAccess(member, variables, occurrences, source),
+            ArrayExpressionSyntax array => InferArray(array, variables, occurrences, source),
+            HashtableExpressionSyntax hashtable => InferHashtable(hashtable, variables, occurrences, source),
             _ => null,
         };
+
+    private static TypeSymbol InferArray(
+        ArrayExpressionSyntax expression,
+        IReadOnlyDictionary<string, TypeSymbol> variables,
+        List<SymbolOccurrence> occurrences,
+        SourceText source)
+    {
+        var elementTypes = expression.Elements
+            .Select(element => InferExpression(element, variables, occurrences, source) ?? TypeSymbol.Any)
+            .ToArray();
+        var elementType = MergeElementTypes(elementTypes);
+        return new TypeSymbol($"{elementType.Name}[]", typeof(object[]), ElementType: elementType);
+    }
+
+    private static TypeSymbol InferHashtable(
+        HashtableExpressionSyntax expression,
+        IReadOnlyDictionary<string, TypeSymbol> variables,
+        List<SymbolOccurrence> occurrences,
+        SourceText source)
+    {
+        var properties = new List<TypePropertySymbol>(expression.Entries.Count);
+        foreach (var entry in expression.Entries)
+        {
+            var name = DecodeHashtableKey(entry.Key.Text);
+            var type = InferExpression(entry.Value, variables, occurrences, source) ?? TypeSymbol.Any;
+            properties.Add(new TypePropertySymbol(name, type, IsOptional: false));
+        }
+
+        return CreateStructuralType(properties);
+    }
+
+    private static TypeSymbol MergeElementTypes(TypeSymbol[] types)
+    {
+        if (types.Length == 0)
+        {
+            return TypeSymbol.Any;
+        }
+
+        if (types.All(type => type.Properties is not null))
+        {
+            var names = types
+                .SelectMany(type => type.Properties!)
+                .Select(property => property.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            var properties = new List<TypePropertySymbol>();
+            foreach (var name in names)
+            {
+                var matches = types
+                    .Select(type => type.Properties!.FirstOrDefault(
+                        property => property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
+                var present = matches.Where(property => property is not null).ToArray();
+                var propertyType = present.Select(property => property!.Type).Distinct().Count() == 1
+                    ? present[0]!.Type
+                    : TypeSymbol.Any;
+                properties.Add(new TypePropertySymbol(name, propertyType, present.Length != types.Length));
+            }
+
+            return CreateStructuralType(properties);
+        }
+
+        return types.Distinct().Count() == 1 ? types[0] : TypeSymbol.Any;
+    }
+
+    private static TypeSymbol CreateStructuralType(IReadOnlyList<TypePropertySymbol> properties)
+    {
+        var members = string.Join("; ", properties.Select(property =>
+            $"{property.Name}{(property.IsOptional ? "?" : string.Empty)}: {property.Type.Name}"));
+        return new TypeSymbol($"@{{ {members} }}", typeof(object), properties);
+    }
+
+    private static string DecodeHashtableKey(string text) =>
+        text.Length >= 2 && text[0] is '\'' or '"' ? text[1..^1] : text;
 
     private static TypeSymbol InferVariable(
         VariableExpressionSyntax expression,
@@ -238,7 +314,15 @@ public static class DocumentAnalyzer
         List<SymbolOccurrence> occurrences,
         SourceText source)
     {
-        _ = InferExpression(expression.Expression, variables, occurrences, source);
+        var inferredReceiver = InferExpression(expression.Expression, variables, occurrences, source);
+        var structuralProperty = inferredReceiver?.Properties?.FirstOrDefault(property =>
+            property.Name.Equals(expression.Member.Text, StringComparison.OrdinalIgnoreCase));
+        if (structuralProperty is not null)
+        {
+            occurrences.Add(CreateStructuralMemberOccurrence(expression, inferredReceiver!, structuralProperty, source));
+            return structuralProperty.Type;
+        }
+
         var receiverType = GetExpressionDisplayType(expression.Expression);
         var member = expression.Member.Text;
         if (receiverType is not null && BuiltInMemberCatalog.TryGet(receiverType, member, out var definition))
@@ -254,6 +338,26 @@ public static class DocumentAnalyzer
             (_, "count" or "length") => TypeSymbol.Int,
             _ => TypeSymbol.Any,
         };
+    }
+
+    private static SymbolOccurrence CreateStructuralMemberOccurrence(
+        MemberAccessExpressionSyntax expression,
+        TypeSymbol receiver,
+        TypePropertySymbol property,
+        SourceText source)
+    {
+        var span = TextSpan.FromBounds(expression.DotToken.Span.Start, expression.Member.Span.End);
+        var start = source.GetLspPosition(span.Start);
+        var end = source.GetLspPosition(span.End);
+        var optional = property.IsOptional ? " (optional)" : string.Empty;
+        return new SymbolOccurrence(
+            $".{property.Name}",
+            property.Type.Name,
+            new LspRange(new LspPosition(start.Line, start.Column), new LspPosition(end.Line, end.Column)),
+            $"Duck-typed property{optional} inferred from `{receiver.Name}`.",
+            "Property",
+            receiver.Name,
+            $"{property.Name}{(property.IsOptional ? "?" : string.Empty)}: {property.Type.Name}");
     }
 
     private static string? GetExpressionDisplayType(ExpressionSyntax expression) => expression switch
@@ -293,13 +397,13 @@ public static class DocumentAnalyzer
     private static SymbolOccurrence CreateOccurrence(SyntaxToken token, TypeSymbol type, SourceText source)
         => CreateOccurrence(token.Text, token.Span, type.Name, description: null, source);
 
-    private static SymbolOccurrence CreateOccurrence(
+    internal static SymbolOccurrence CreateOccurrence(
         SyntaxToken token,
         AutomaticVariableDefinition definition,
         SourceText source) =>
         CreateOccurrence(token.Text, token.Span, definition.DisplayType, definition.Description, source);
 
-    private static SymbolOccurrence CreateOccurrence(
+    internal static SymbolOccurrence CreateOccurrence(
         string name,
         TextSpan span,
         string typeName,
@@ -315,6 +419,30 @@ public static class DocumentAnalyzer
                 new LspPosition(start.Line, start.Column),
                 new LspPosition(end.Line, end.Column)),
             description);
+    }
+
+    internal static SymbolOccurrence CreateRichOccurrence(
+        string name,
+        TextSpan span,
+        string typeName,
+        string description,
+        string kind,
+        string module,
+        string signature,
+        SourceText source)
+    {
+        var start = source.GetLspPosition(span.Start);
+        var end = source.GetLspPosition(span.End);
+        return new SymbolOccurrence(
+            name,
+            typeName,
+            new LspRange(
+                new LspPosition(start.Line, start.Column),
+                new LspPosition(end.Line, end.Column)),
+            description,
+            kind,
+            module,
+            signature);
     }
 
     private static void AddAutomaticVariableOccurrences(

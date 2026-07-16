@@ -96,8 +96,30 @@ internal sealed class Binder
         BinaryExpressionSyntax binary => BindBinaryExpression(binary),
         CommandExpressionSyntax command => BindCommandExpression(command),
         MemberAccessExpressionSyntax member => BindMemberAccessExpression(member),
+        ArrayExpressionSyntax array => BindArrayExpression(array),
+        HashtableExpressionSyntax hashtable => BindHashtableExpression(hashtable),
         _ => throw new InvalidOperationException($"Unexpected expression syntax {syntax.Kind}."),
     };
+
+    private BoundLiteralExpression BindArrayExpression(ArrayExpressionSyntax syntax)
+    {
+        foreach (var element in syntax.Elements)
+        {
+            _ = BindExpression(element);
+        }
+
+        return new BoundLiteralExpression(null, TypeSymbol.Any);
+    }
+
+    private BoundLiteralExpression BindHashtableExpression(HashtableExpressionSyntax syntax)
+    {
+        foreach (var entry in syntax.Entries)
+        {
+            _ = BindExpression(entry.Value);
+        }
+
+        return new BoundLiteralExpression(null, TypeSymbol.Any);
+    }
 
     private static BoundLiteralExpression BindLiteralExpression(LiteralExpressionSyntax syntax)
     {

@@ -96,12 +96,13 @@ internal sealed class Parser : IDisposable
         }
 
         if (Current.Kind == SyntaxKind.VariableToken && Peek(1).Kind == SyntaxKind.EqualsToken &&
-            (IsSimpleExpressionStatement(offset: 2) || IsCommandExpressionStatement(offset: 2)))
+            (IsSimpleExpressionStatement(offset: 2) || IsCommandExpressionStatement(offset: 2) ||
+             Peek(2).Kind is SyntaxKind.AtParenthesisToken or SyntaxKind.AtBraceToken))
         {
             return ParseAssignmentStatement();
         }
 
-        if (IsSimpleExpressionStatement(offset: 0))
+        if (IsSimpleExpressionStatement(offset: 0) || IsMemberExpressionStatement())
         {
             return new ExpressionStatementSyntax(ParseExpression());
         }
@@ -334,6 +335,10 @@ internal sealed class Parser : IDisposable
     {
         switch (Current.Kind)
         {
+            case SyntaxKind.AtParenthesisToken:
+                return ParseArrayExpression();
+            case SyntaxKind.AtBraceToken:
+                return ParseHashtableExpression();
             case SyntaxKind.OpenParenthesisToken:
                 var open = NextToken();
                 var expression = ParseExpression();
@@ -359,6 +364,60 @@ internal sealed class Parser : IDisposable
                 var missing = MatchToken(SyntaxKind.NumberToken);
                 return new LiteralExpressionSyntax(missing, 0L);
         }
+    }
+
+    private ArrayExpressionSyntax ParseArrayExpression()
+    {
+        var open = MatchToken(SyntaxKind.AtParenthesisToken);
+        var elements = new List<ExpressionSyntax>();
+        SkipSeparators();
+        while (Current.Kind is not (SyntaxKind.CloseParenthesisToken or SyntaxKind.EndOfFileToken))
+        {
+            elements.Add(ParseExpression());
+            if (Current.Kind == SyntaxKind.CommaToken)
+            {
+                NextRawToken();
+            }
+            else if (!IsSeparator(Current.Kind) && Current.Kind != SyntaxKind.CloseParenthesisToken)
+            {
+                _diagnostics.Report(Current.Span, "Expected an array element separator.");
+                NextRawToken();
+            }
+
+            SkipSeparators();
+        }
+
+        return new ArrayExpressionSyntax(open, elements, MatchToken(SyntaxKind.CloseParenthesisToken));
+    }
+
+    private HashtableExpressionSyntax ParseHashtableExpression()
+    {
+        var open = MatchToken(SyntaxKind.AtBraceToken);
+        var entries = new List<HashtableEntrySyntax>();
+        SkipSeparators();
+        while (Current.Kind is not (SyntaxKind.CloseBraceToken or SyntaxKind.EndOfFileToken))
+        {
+            var key = Current.Kind is SyntaxKind.IdentifierToken or SyntaxKind.StringToken
+                ? NextToken()
+                : MatchToken(SyntaxKind.IdentifierToken);
+            var equals = MatchToken(SyntaxKind.EqualsToken);
+            var value = ParseExpression();
+            entries.Add(new HashtableEntrySyntax(key, equals, value));
+
+            if (Current.Kind == SyntaxKind.SemicolonToken)
+            {
+                NextRawToken();
+            }
+            else if (!IsSeparator(Current.Kind) && Current.Kind != SyntaxKind.CloseBraceToken)
+            {
+                _diagnostics.Report(Current.Span, "Expected a hashtable entry separator.");
+                NextRawToken();
+            }
+
+            SkipSeparators();
+        }
+
+        return new HashtableExpressionSyntax(open, entries, MatchToken(SyntaxKind.CloseBraceToken));
     }
 
     private CommandExpressionSyntax ParseCommandExpression()
@@ -527,10 +586,30 @@ internal sealed class Parser : IDisposable
         return false;
     }
 
+    private bool IsMemberExpressionStatement()
+    {
+        if (Current.Kind != SyntaxKind.VariableToken)
+        {
+            return false;
+        }
+
+        var offset = 1;
+        var hasMember = false;
+        while (Peek(offset).Kind == SyntaxKind.DotToken && Peek(offset + 1).Kind == SyntaxKind.IdentifierToken)
+        {
+            hasMember = true;
+            offset += 2;
+        }
+
+        return hasMember && (IsSeparator(Peek(offset).Kind) ||
+            Peek(offset).Kind is SyntaxKind.EndOfFileToken or SyntaxKind.CloseBraceToken);
+    }
+
     private static bool CanStartCommandArgument(SyntaxKind kind) => kind is
         SyntaxKind.IdentifierToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
         SyntaxKind.NumberToken or SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or
-        SyntaxKind.NullKeyword or SyntaxKind.OpenParenthesisToken;
+        SyntaxKind.NullKeyword or SyntaxKind.OpenParenthesisToken or SyntaxKind.AtParenthesisToken or
+        SyntaxKind.AtBraceToken;
 
     private static bool TryGetCloseKind(SyntaxKind openKind, out SyntaxKind closeKind)
     {
