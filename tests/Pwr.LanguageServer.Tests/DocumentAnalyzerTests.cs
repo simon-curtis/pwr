@@ -576,6 +576,142 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_HashtableParameter_InfersPossiblePropertiesThroughCallChain()
+    {
+        const string text = """
+            $AuditSteps = @(
+                @{ Type = 'Sql'; Path = 'Run.sql' }
+                @{ Type = 'Cmd'; Path = 'Run.cmd'; SetAuditEnv = $true }
+            )
+
+            function Invoke-Step {
+                param([hashtable]$Step)
+                if ($Step.SetAuditEnv) { $env:ARM_DC_AUDIT_DATETIME = 'today' }
+                $Step.Path
+            }
+
+            function Invoke-StepBatch {
+                param([hashtable]$Candidate)
+                Invoke-Step -Step $Candidate
+            }
+
+            $AuditSteps | ForEach-Object { Invoke-StepBatch -Candidate $_ }
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///steps.ps1", text);
+        var setAuditEnv = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf(".SetAuditEnv", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("SetAuditEnv property hover was not produced.");
+        var path = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$Step.Path", StringComparison.Ordinal) + 7)) ??
+            throw new InvalidOperationException("Path property hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(setAuditEnv.Value).Contains("SetAuditEnv?: bool");
+        await Assert.That(setAuditEnv.Value).Contains("Possible duck-typed property (optional)");
+        await Assert.That(path.Value).Contains("Path: string");
+        await Assert.That(path.Value).Contains("inferred from calls to this function");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_HashtableParameter_ClimbsMutatedObjectPlan()
+    {
+        const string text = """
+            $AuditSteps = @(
+                @{ Type = 'Sql'; Path = 'Run.sql' }
+                @{ Type = 'Cmd'; Path = 'Run.cmd'; SetAuditEnv = $true }
+            )
+
+            function Invoke-Step {
+                param([hashtable]$Step)
+                if ($Step.SetAuditEnv) { 'set environment' }
+            }
+
+            $plan = [System.Collections.Generic.List[object]]::new()
+            foreach ($s in $AuditSteps) {
+                $plan.Add([pscustomobject]@{ Step = $s; Audit = $null; Label = $s.Type })
+            }
+
+            foreach ($item in $plan) {
+                Invoke-Step -Step $item.Step
+            }
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///plan.ps1", text);
+        var plan = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$plan =", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Plan variable hover was not produced.");
+        var item = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$item in", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Plan element hover was not produced.");
+        var step = analysis.GetHover(ToLspPosition(
+            source,
+            text.LastIndexOf("$item.Step", StringComparison.Ordinal) + 7)) ??
+            throw new InvalidOperationException("Nested Step property hover was not produced.");
+        var hover = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf(".SetAuditEnv", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("SetAuditEnv property hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(plan.Value).Contains("$plan: List[object]");
+        await Assert.That(item.Value).Contains("$item: @{ Step:");
+        await Assert.That(item.Value).Contains("SetAuditEnv?: bool");
+        await Assert.That(step.Value).Contains("Step: @{ Type: string; Path: string; SetAuditEnv?: bool }");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": List[object]");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label.Contains("Step: @{"));
+        await Assert.That(hover.Value).Contains("SetAuditEnv?: bool");
+        await Assert.That(hover.Value).Contains("Possible duck-typed property (optional)");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_ScriptControlFlow_UsesSharedScopeInference()
+    {
+        const string text = """
+            $values = [System.Collections.Generic.List[string]]::new()
+            if ($true) {
+                $builder = [System.Text.StringBuilder]::new()
+                $values.Add('first')
+            }
+            while ($false) {
+                $builder.Append('never')
+                break
+            }
+            foreach ($value in $values) {
+                $value.Trim()
+            }
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///control-flow.ps1", text);
+        var builder = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$builder =", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Builder hover was not produced.");
+        var append = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf(".Append", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Append method hover was not produced.");
+        var value = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$value in", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Foreach value hover was not produced.");
+        var trim = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf(".Trim", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Trim method hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(builder.Value).Contains("$builder: StringBuilder");
+        await Assert.That(append.Value).Contains("StringBuilder Append(");
+        await Assert.That(value.Value).Contains("$value: string");
+        await Assert.That(trim.Value).Contains("string Trim(");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_ArrayOfHashtables_InfersMergedDuckType()
     {
         const string text = """

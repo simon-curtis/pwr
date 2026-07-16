@@ -9,13 +9,14 @@ internal static partial class PowerShellFunctionAnalyzer
 {
     public static void AddOccurrences(
         SourceText source,
+        Dictionary<string, TypeSymbol> documentVariables,
         List<SymbolOccurrence> occurrences,
         List<LspInlayHint> inlayHints,
         List<LspDiagnostic> diagnostics)
     {
         try
         {
-            AddOccurrencesCore(source, occurrences, inlayHints, diagnostics);
+            AddOccurrencesCore(source, documentVariables, occurrences, inlayHints, diagnostics);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -28,11 +29,27 @@ internal static partial class PowerShellFunctionAnalyzer
 
     private static void AddOccurrencesCore(
         SourceText source,
+        Dictionary<string, TypeSymbol> documentVariables,
         List<SymbolOccurrence> occurrences,
         List<LspInlayHint> inlayHints,
         List<LspDiagnostic> diagnostics)
     {
         var text = source.GetText(new TextSpan(0, source.Length));
+        var functions = BuildFunctionModels(text);
+        var scriptDefinitions = new Dictionary<string, TextSpan>(StringComparer.OrdinalIgnoreCase);
+        AnalyzeScope(
+            source,
+            text,
+            0,
+            text.Length,
+            documentVariables,
+            scriptDefinitions,
+            functions,
+            new Dictionary<ParameterKey, TypeSymbol>(),
+            occurrences,
+            inlayHints);
+
+        var inferredParameterTypes = InferParameterTypesFromCallSites(text, documentVariables, functions);
         foreach (Match function in FunctionHeaderRegex().Matches(text))
         {
             var openBrace = function.Index + function.Length - 1;
@@ -50,7 +67,16 @@ internal static partial class PowerShellFunctionAnalyzer
                 continue;
             }
 
-            AnalyzeFunction(source, text, function, openBrace, closeBrace, occurrences, inlayHints);
+            AnalyzeFunction(
+                source,
+                text,
+                function,
+                openBrace,
+                closeBrace,
+                functions,
+                inferredParameterTypes,
+                occurrences,
+                inlayHints);
         }
     }
 
@@ -60,6 +86,8 @@ internal static partial class PowerShellFunctionAnalyzer
         Match function,
         int openBrace,
         int closeBrace,
+        IReadOnlyList<FunctionModel> functions,
+        IReadOnlyDictionary<ParameterKey, TypeSymbol> inferredParameterTypes,
         List<SymbolOccurrence> occurrences,
         List<LspInlayHint> inlayHints)
     {
@@ -78,7 +106,8 @@ internal static partial class PowerShellFunctionAnalyzer
             {
                 var type = ResolveParameterType(parameter.Groups[1].Value);
                 var name = parameter.Groups[2].Value;
-                variables[name] = type;
+                var key = CreateParameterKey(function.Groups[1].Value, name[1..]);
+                variables[name] = inferredParameterTypes.GetValueOrDefault(key, type);
                 var declarationCharacterOffset = bodyOffset + paramBlock.Groups[1].Index +
                     parameter.Groups[2].Index;
                 var declarationSpan = CreateUtf8Span(
@@ -91,45 +120,17 @@ internal static partial class PowerShellFunctionAnalyzer
                 parameters.Add(new FunctionParameter(name[1..], type, description, declarationSpan));
             }
         }
-
-
-        InferFunctionAssignments(body, variables);
-        AddAssignmentDefinitionsAndHints(
+        AnalyzeScope(
             source,
             text,
-            body,
             bodyOffset,
+            closeBrace,
             variables,
             definitions,
+            functions,
+            inferredParameterTypes,
+            occurrences,
             inlayHints);
-
-        foreach (Match loop in ForeachVariableRegex().Matches(body))
-        {
-            var loopVariable = loop.Groups[1];
-            var collectionName = loop.Groups[2].Value;
-            var elementType = variables.TryGetValue(collectionName, out var collectionType) &&
-                !loop.Groups[3].Success
-                    ? collectionType.ElementType ?? TypeSymbol.Any
-                    : TypeSymbol.Any;
-            variables[loopVariable.Value] = elementType;
-            definitions[loopVariable.Value] = CreateUtf8Span(
-                text,
-                bodyOffset + loopVariable.Index,
-                loopVariable.Length);
-            if (elementType != TypeSymbol.Any && elementType != TypeSymbol.Null)
-            {
-                var hintCharacterOffset = bodyOffset + loopVariable.Index + loopVariable.Length;
-                var hintByteOffset = Encoding.UTF8.GetByteCount(text.AsSpan(0, hintCharacterOffset));
-                var hintPosition = source.GetLspPosition(hintByteOffset);
-                inlayHints.Add(new LspInlayHint(
-                    new LspPosition(hintPosition.Line, hintPosition.Column),
-                    $": {elementType.Name}",
-                    Kind: 1));
-            }
-        }
-
-        AddScopedVariableOccurrences(source, text, bodyOffset, closeBrace, variables, definitions, occurrences);
-        AddKnownMembers(source, text, body, bodyOffset, variables, occurrences);
 
         var functionName = function.Groups[1];
         var functionDeclarationSpan = CreateUtf8Span(text, functionName.Index, functionName.Length);
@@ -168,17 +169,482 @@ internal static partial class PowerShellFunctionAnalyzer
             occurrences);
     }
 
-    private static void InferFunctionAssignments(
+    private static Dictionary<ParameterKey, TypeSymbol> InferParameterTypesFromCallSites(
+        string text,
+        IReadOnlyDictionary<string, TypeSymbol> documentVariables,
+        IReadOnlyList<FunctionModel> functions)
+    {
+        var inferred = new Dictionary<ParameterKey, TypeSymbol>();
+        var maximumPasses = Math.Max(1, functions.Sum(function => function.Parameters.Count));
+        for (var pass = 0; pass < maximumPasses; pass++)
+        {
+            var changed = false;
+            foreach (var function in functions)
+            {
+                foreach (var parameter in function.Parameters.Where(parameter =>
+                    parameter.DeclaredType == TypeSymbol.Hashtable || parameter.DeclaredType == TypeSymbol.Any))
+                {
+                    var candidates = FindCallArgumentTypes(
+                        text,
+                        function,
+                        parameter,
+                        functions,
+                        documentVariables,
+                        inferred);
+                    var merged = MergeStructuralTypes(candidates);
+                    var key = CreateParameterKey(function.Name, parameter.Name[1..]);
+                    if (merged is not null &&
+                        (!inferred.TryGetValue(key, out var current) || current.Name != merged.Name))
+                    {
+                        inferred[key] = merged;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (!changed) break;
+        }
+
+        return inferred;
+    }
+
+    private static List<FunctionModel> BuildFunctionModels(string text)
+    {
+        var functions = new List<FunctionModel>();
+        foreach (Match header in FunctionHeaderRegex().Matches(text))
+        {
+            var openBrace = header.Index + header.Length - 1;
+            var closeBrace = FindMatchingBrace(text, openBrace);
+            if (closeBrace < 0) continue;
+
+            var parameters = new List<FunctionModelParameter>();
+            var body = text[(openBrace + 1)..closeBrace];
+            var paramBlock = ParamBlockRegex().Match(body);
+            if (paramBlock.Success)
+            {
+                foreach (Match parameter in TypedParameterRegex().Matches(paramBlock.Groups[1].Value))
+                {
+                    parameters.Add(new FunctionModelParameter(
+                        parameter.Groups[2].Value,
+                        ResolveParameterType(parameter.Groups[1].Value)));
+                }
+            }
+
+            functions.Add(new FunctionModel(
+                header.Groups[1].Value,
+                header.Groups[1].Index,
+                header.Index,
+                openBrace,
+                closeBrace,
+                parameters));
+        }
+
+        return functions;
+    }
+
+    private static void AnalyzeScope(
+        SourceText source,
+        string text,
+        int start,
+        int end,
+        Dictionary<string, TypeSymbol> variables,
+        Dictionary<string, TextSpan> definitions,
+        IReadOnlyList<FunctionModel> functions,
+        IReadOnlyDictionary<ParameterKey, TypeSymbol> inferredParameterTypes,
+        List<SymbolOccurrence> occurrences,
+        List<LspInlayHint> inlayHints)
+    {
+        var nestedFunctions = functions.Where(function =>
+                function.HeaderIndex >= start && function.CloseBrace < end &&
+                !functions.Any(parent =>
+                    parent.HeaderIndex >= start &&
+                    parent.HeaderIndex < function.HeaderIndex &&
+                    parent.CloseBrace > function.CloseBrace))
+            .OrderBy(function => function.HeaderIndex)
+            .ToArray();
+        var segmentStart = start;
+        foreach (var nestedFunction in nestedFunctions)
+        {
+            AnalyzeScopeSegment(
+                source,
+                text,
+                segmentStart,
+                nestedFunction.HeaderIndex,
+                variables,
+                definitions,
+                functions,
+                inferredParameterTypes,
+                occurrences,
+                inlayHints);
+            segmentStart = nestedFunction.CloseBrace + 1;
+        }
+
+        AnalyzeScopeSegment(
+            source,
+            text,
+            segmentStart,
+            end,
+            variables,
+            definitions,
+            functions,
+            inferredParameterTypes,
+            occurrences,
+            inlayHints);
+    }
+
+    private static void AnalyzeScopeSegment(
+        SourceText source,
+        string text,
+        int start,
+        int end,
+        Dictionary<string, TypeSymbol> variables,
+        Dictionary<string, TextSpan> definitions,
+        IReadOnlyList<FunctionModel> functions,
+        IReadOnlyDictionary<ParameterKey, TypeSymbol> inferredParameterTypes,
+        List<SymbolOccurrence> occurrences,
+        List<LspInlayHint> inlayHints)
+    {
+        if (start >= end) return;
+        var scopeText = text[start..end];
+        InferScopeAssignments(scopeText, variables);
+        AddAssignmentDefinitionsAndHints(
+            source,
+            text,
+            scopeText,
+            start,
+            variables,
+            definitions,
+            inlayHints);
+
+        foreach (Match loop in ForeachVariableRegex().Matches(scopeText))
+        {
+            var loopVariable = loop.Groups[1];
+            var loopIndex = start + loop.Index;
+            var collection = loop.Groups[3].Success
+                ? null
+                : ResolveCollectionType(
+                    text,
+                    loop.Groups[2].Value,
+                    loopIndex,
+                    functions,
+                    variables,
+                    inferredParameterTypes);
+            var elementType = collection?.ElementType ?? TypeSymbol.Any;
+            variables[loopVariable.Value] = elementType;
+            definitions[loopVariable.Value] = CreateUtf8Span(
+                text,
+                start + loopVariable.Index,
+                loopVariable.Length);
+
+            if (elementType != TypeSymbol.Any && elementType != TypeSymbol.Null)
+            {
+                var hintOffset = Encoding.UTF8.GetByteCount(
+                    text.AsSpan(0, start + loopVariable.Index + loopVariable.Length));
+                var hintPosition = source.GetLspPosition(hintOffset);
+                var lspHintPosition = new LspPosition(hintPosition.Line, hintPosition.Column);
+                inlayHints.RemoveAll(hint => hint.Position == lspHintPosition);
+                inlayHints.Add(new LspInlayHint(lspHintPosition, $": {elementType.Name}", Kind: 1));
+            }
+        }
+
+        AddScopedVariableOccurrences(source, text, start, end, variables, definitions, occurrences);
+        AddKnownMembers(source, text, scopeText, start, variables, occurrences);
+    }
+
+    private static List<TypeSymbol> FindCallArgumentTypes(
+        string text,
+        FunctionModel target,
+        FunctionModelParameter parameter,
+        IReadOnlyList<FunctionModel> functions,
+        IReadOnlyDictionary<string, TypeSymbol> documentVariables,
+        IReadOnlyDictionary<ParameterKey, TypeSymbol> inferred)
+    {
+        var result = new List<TypeSymbol>();
+        foreach (Match call in Regex.Matches(
+            text,
+            $@"(?im)(?<![\w-]){Regex.Escape(target.Name)}(?![\w-])",
+            RegexOptions.None,
+            TimeSpan.FromMilliseconds(100)))
+        {
+            if (call.Index == target.DeclarationIndex) continue;
+            var commandEnd = FindCommandEnd(text, call.Index + call.Length);
+            var arguments = text[(call.Index + call.Length)..commandEnd];
+            var argument = Regex.Match(
+                arguments,
+                $@"(?i)(?<![\w-])-{Regex.Escape(parameter.Name[1..])}(?![\w-])\s+(\$[\w?]+(?:\s*\[[^\]\r\n]+\])?(?:\s*\.\s*[\w]+)*)",
+                RegexOptions.None,
+                TimeSpan.FromMilliseconds(100));
+            if (!argument.Success) continue;
+
+            var argumentIndex = call.Index + call.Length + argument.Groups[1].Index;
+            var type = ResolveCallArgumentType(
+                text,
+                argument.Groups[1].Value,
+                argumentIndex,
+                functions,
+                documentVariables,
+                inferred);
+            if (type?.Properties is not null) result.Add(type);
+        }
+
+        return result;
+    }
+
+    private static TypeSymbol? ResolveCallArgumentType(
+        string text,
+        string expression,
+        int expressionIndex,
+        IReadOnlyList<FunctionModel> functions,
+        IReadOnlyDictionary<string, TypeSymbol> documentVariables,
+        IReadOnlyDictionary<ParameterKey, TypeSymbol> inferred)
+    {
+        var variableMatch = CallArgumentVariableRegex().Match(expression.Trim());
+        if (!variableMatch.Success) return null;
+
+        var variable = variableMatch.Groups[1].Value;
+        if (variable.Equals("$_", StringComparison.OrdinalIgnoreCase))
+        {
+            var pipelineType = ResolvePipelineElementType(
+                text, expressionIndex, functions, documentVariables, inferred);
+            if (pipelineType is not null) return pipelineType;
+        }
+
+        TypeSymbol? type = null;
+        if (variableMatch.Groups[2].Success &&
+            documentVariables.TryGetValue(variable, out var indexedCollection))
+        {
+            type = indexedCollection.ElementType;
+        }
+
+        type ??= ResolveForeachElementType(
+            text, variable, expressionIndex, functions, documentVariables, inferred);
+
+        if (type is null)
+        {
+            var containingFunction = functions.FirstOrDefault(function =>
+                expressionIndex > function.OpenBrace && expressionIndex < function.CloseBrace);
+            var forwardedParameter = containingFunction?.Parameters.FirstOrDefault(parameter =>
+                parameter.Name.Equals(variable, StringComparison.OrdinalIgnoreCase));
+            if (containingFunction is not null && forwardedParameter is not null &&
+                inferred.TryGetValue(
+                    CreateParameterKey(containingFunction.Name, forwardedParameter.Name[1..]),
+                    out var forwardedType))
+            {
+                type = forwardedType;
+            }
+        }
+
+        if (type is null && documentVariables.TryGetValue(variable, out var documentType))
+        {
+            type = documentType;
+        }
+
+        foreach (Capture member in variableMatch.Groups[3].Captures)
+        {
+            if (type is null) return null;
+            var property = type.Properties?.FirstOrDefault(candidate =>
+                candidate.Name.Equals(member.Value, StringComparison.OrdinalIgnoreCase));
+            if (property is not null)
+            {
+                type = property.Type;
+            }
+            else if (DotNetSymbolCatalog.TryGetMember(type, member.Value, out var dotNetMember))
+            {
+                type = dotNetMember.Type;
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return type;
+    }
+
+    private static TypeSymbol? ResolveForeachElementType(
+        string text,
+        string variable,
+        int expressionIndex,
+        IReadOnlyList<FunctionModel> functions,
+        IReadOnlyDictionary<string, TypeSymbol> documentVariables,
+        IReadOnlyDictionary<ParameterKey, TypeSymbol> inferred)
+    {
+        foreach (Match loop in ForeachCollectionRegex().Matches(text))
+        {
+            if (!loop.Groups[1].Value.Equals(variable, StringComparison.OrdinalIgnoreCase) ||
+                loop.Index >= expressionIndex)
+            {
+                continue;
+            }
+
+            var openBrace = text.IndexOf('{', loop.Index + loop.Length);
+            if (openBrace < 0 || openBrace >= expressionIndex) continue;
+            var closeBrace = FindMatchingBrace(text, openBrace);
+            if (closeBrace < expressionIndex) continue;
+
+            return ResolveCollectionType(
+                text,
+                loop.Groups[2].Value,
+                loop.Index,
+                functions,
+                documentVariables,
+                inferred)?.ElementType;
+        }
+
+        return null;
+    }
+
+    private static TypeSymbol? ResolvePipelineElementType(
+        string text,
+        int expressionIndex,
+        IReadOnlyList<FunctionModel> functions,
+        IReadOnlyDictionary<string, TypeSymbol> documentVariables,
+        IReadOnlyDictionary<ParameterKey, TypeSymbol> inferred)
+    {
+        foreach (Match pipeline in PipelineForEachRegex().Matches(text))
+        {
+            if (pipeline.Index >= expressionIndex) continue;
+            var openBrace = pipeline.Index + pipeline.Length - 1;
+            var closeBrace = FindMatchingBrace(text, openBrace);
+            if (closeBrace < expressionIndex) continue;
+
+            return ResolveCollectionType(
+                text,
+                pipeline.Groups[1].Value,
+                pipeline.Index,
+                functions,
+                documentVariables,
+                inferred)?.ElementType;
+        }
+
+        return null;
+    }
+
+    private static TypeSymbol? ResolveCollectionType(
+        string text,
+        string variable,
+        int position,
+        IReadOnlyList<FunctionModel> functions,
+        IReadOnlyDictionary<string, TypeSymbol> documentVariables,
+        IReadOnlyDictionary<ParameterKey, TypeSymbol> inferred)
+    {
+        if (documentVariables.TryGetValue(variable, out var collection))
+        {
+            if (collection.ElementType is not null && !IsUnknownObjectType(collection.ElementType))
+            {
+                return collection;
+            }
+
+            var mutatedElement = InferCollectionMutationElementType(
+                text, variable, position, functions, documentVariables, inferred);
+            return mutatedElement is null
+                ? collection
+                : new TypeSymbol(collection.Name, collection.ClrType, ElementType: mutatedElement);
+        }
+
+        var inferredElement = InferCollectionMutationElementType(
+            text, variable, position, functions, documentVariables, inferred);
+        if (inferredElement is not null)
+        {
+            return new TypeSymbol("object[]", typeof(object[]), ElementType: inferredElement);
+        }
+
+        var containingFunction = functions.FirstOrDefault(function =>
+            position > function.OpenBrace && position < function.CloseBrace);
+        var parameter = containingFunction?.Parameters.FirstOrDefault(candidate =>
+            candidate.Name.Equals(variable, StringComparison.OrdinalIgnoreCase));
+        return containingFunction is not null && parameter is not null &&
+            inferred.TryGetValue(CreateParameterKey(containingFunction.Name, parameter.Name[1..]), out var type)
+                ? type
+                : null;
+    }
+
+    private static TypeSymbol? InferCollectionMutationElementType(
+        string text,
+        string collectionVariable,
+        int position,
+        IReadOnlyList<FunctionModel> functions,
+        IReadOnlyDictionary<string, TypeSymbol> documentVariables,
+        IReadOnlyDictionary<ParameterKey, TypeSymbol> inferred)
+    {
+        var elementTypes = new List<TypeSymbol>();
+        foreach (Match mutation in Regex.Matches(
+            text,
+            $@"(?is){Regex.Escape(collectionVariable)}\s*\.\s*Add\s*\(\s*(?:\[pscustomobject\]\s*)?@\{{(.*?)\}}\s*\)",
+            RegexOptions.None,
+            TimeSpan.FromMilliseconds(100)))
+        {
+            if (mutation.Index >= position) continue;
+            var properties = new List<TypePropertySymbol>();
+            foreach (Match entry in HashtableEntryRegex().Matches(mutation.Groups[1].Value))
+            {
+                var valueIndex = mutation.Groups[1].Index + entry.Groups[2].Index;
+                var value = entry.Groups[2].Value.Trim();
+                var valueType = ResolveCallArgumentType(
+                    text, value, valueIndex, functions, documentVariables, inferred) ??
+                    InferAssignedExpression(value, documentVariables);
+                properties.Add(new TypePropertySymbol(entry.Groups[1].Value, valueType, IsOptional: false));
+            }
+
+            if (properties.Count > 0)
+            {
+                elementTypes.Add(CreateStructuralType(properties));
+            }
+        }
+
+        return MergeStructuralTypes(elementTypes);
+    }
+
+    private static bool IsUnknownObjectType(TypeSymbol type) =>
+        type.Properties is null && type.ElementType is null && type.ClrType == typeof(object);
+
+    private static TypeSymbol CreateStructuralType(IReadOnlyList<TypePropertySymbol> properties)
+    {
+        var members = string.Join("; ", properties.Select(property =>
+            $"{property.Name}{(property.IsOptional ? "?" : string.Empty)}: {property.Type.Name}"));
+        return new TypeSymbol($"@{{ {members} }}", typeof(object), properties);
+    }
+
+    private static TypeSymbol? MergeStructuralTypes(List<TypeSymbol> types)
+    {
+        if (types.Count == 0) return null;
+
+        var properties = new List<TypePropertySymbol>();
+        var names = types.SelectMany(type => type.Properties!).Select(property => property.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+        {
+            var matches = types.Select(type => type.Properties!.FirstOrDefault(property =>
+                property.Name.Equals(name, StringComparison.OrdinalIgnoreCase))).ToArray();
+            var present = matches.Where(property => property is not null).Select(property => property!).ToArray();
+            var knownTypes = present.Select(property => property.Type)
+                .Where(type => !IsUnknownObjectType(type))
+                .Distinct()
+                .ToArray();
+            var propertyType = knownTypes.Length == 1 ? knownTypes[0] : TypeSymbol.Any;
+            properties.Add(new TypePropertySymbol(
+                name,
+                propertyType,
+                present.Length != types.Count || present.Any(property => property.IsOptional)));
+        }
+
+        return CreateStructuralType(properties);
+    }
+
+    private static ParameterKey CreateParameterKey(string function, string parameter) =>
+        new(function.ToLowerInvariant(), parameter.ToLowerInvariant());
+
+    private static void InferScopeAssignments(
         string body,
         Dictionary<string, TypeSymbol> variables)
     {
         foreach (Match assignment in SimpleAssignmentRegex().Matches(body))
         {
             var name = assignment.Groups[1].Value;
-            if (variables.ContainsKey(name)) continue;
-
             var type = InferAssignedExpression(assignment.Groups[2].Value.Trim(), variables);
-            if (type != TypeSymbol.Any)
+            if (type != TypeSymbol.Any &&
+                (!variables.TryGetValue(name, out var current) ||
+                    current.Properties is null || type.Properties is not null))
             {
                 variables[name] = type;
             }
@@ -211,10 +677,14 @@ internal static partial class PowerShellFunctionAnalyzer
             var hintByteOffset = Encoding.UTF8.GetByteCount(
                 text.AsSpan(0, characterOffset + variable.Length));
             var hintPosition = source.GetLspPosition(hintByteOffset);
-            inlayHints.Add(new LspInlayHint(
-                new LspPosition(hintPosition.Line, hintPosition.Column),
-                $": {type.Name}",
-                Kind: 1));
+            var lspHintPosition = new LspPosition(hintPosition.Line, hintPosition.Column);
+            if (!inlayHints.Any(hint => hint.Position == lspHintPosition))
+            {
+                inlayHints.Add(new LspInlayHint(
+                    lspHintPosition,
+                    $": {type.Name}",
+                    Kind: 1));
+            }
         }
     }
 
@@ -291,7 +761,8 @@ internal static partial class PowerShellFunctionAnalyzer
             while (tokenEnd < end && IsVariablePart(text[tokenEnd])) tokenEnd++;
             var name = text[position..tokenEnd];
             var occurrenceSpan = CreateUtf8Span(text, position, tokenEnd - position);
-            if (TryInferAssignment(text, tokenEnd, end, variables, out var assignedType))
+            if (TryInferAssignment(text, tokenEnd, end, variables, out var assignedType) &&
+                assignedType != TypeSymbol.Any)
             {
                 variables[name] = assignedType;
                 definitions.TryAdd(name, occurrenceSpan);
@@ -299,13 +770,21 @@ internal static partial class PowerShellFunctionAnalyzer
 
             if (variables.TryGetValue(name, out var type))
             {
-                occurrences.Add(DocumentAnalyzer.CreateOccurrence(
+                var occurrence = DocumentAnalyzer.CreateOccurrence(
                     name,
                     occurrenceSpan,
                     type.Name,
                     description: null,
                     source,
-                    definitions.GetValueOrDefault(name)));
+                    definitions.GetValueOrDefault(name));
+                var existing = occurrences.FirstOrDefault(candidate =>
+                    candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                    candidate.Range == occurrence.Range);
+                if (existing is null || existing.TypeName.Equals("any", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (existing is not null) occurrences.Remove(existing);
+                    occurrences.Add(occurrence);
+                }
             }
 
             position = tokenEnd - 1;
@@ -445,7 +924,25 @@ internal static partial class PowerShellFunctionAnalyzer
             var name = member.Groups[2].Value;
             if (!variables.TryGetValue(variable, out var receiver)) continue;
 
-            if (receiver == TypeSymbol.Hashtable && name.Equals("Keys", StringComparison.OrdinalIgnoreCase))
+            var structuralProperty = receiver.Properties?.FirstOrDefault(property =>
+                property.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (structuralProperty is not null)
+            {
+                var optional = structuralProperty.IsOptional ? " (optional)" : string.Empty;
+                AddMemberOccurrence(
+                    $".{name}",
+                    structuralProperty.Type.Name,
+                    $"Possible duck-typed property{optional} inferred from calls to this function.",
+                    "Property",
+                    receiver.Name,
+                    $"{structuralProperty.Name}{(structuralProperty.IsOptional ? "?" : string.Empty)}: {structuralProperty.Type.Name}",
+                    member.Groups[2],
+                    bodyOffset,
+                    text,
+                    source,
+                    occurrences);
+            }
+            else if (receiver == TypeSymbol.Hashtable && name.Equals("Keys", StringComparison.OrdinalIgnoreCase))
             {
                 AddMemberOccurrence(".Keys", "ICollection", "Hashtable key collection.", "Property",
                     "hashtable", "Keys: ICollection", member.Groups[2], bodyOffset, text, source, occurrences);
@@ -849,11 +1346,23 @@ internal static partial class PowerShellFunctionAnalyzer
     [GeneratedRegex(@"(?i)\bforeach\s*\(\s*(\$[\w?]+)\s+in\s+(\$[\w?]+)(\s*\.\s*Keys)?\s*\)", RegexOptions.None, 100)]
     private static partial Regex ForeachVariableRegex();
 
+    [GeneratedRegex(@"(?i)\bforeach\s*\(\s*(\$[\w?]+)\s+in\s+(\$[\w?]+)\s*\)", RegexOptions.None, 100)]
+    private static partial Regex ForeachCollectionRegex();
+
+    [GeneratedRegex(@"(?i)(\$[\w?]+)\s*\|\s*(?:ForEach-Object|%)\s*\{", RegexOptions.None, 100)]
+    private static partial Regex PipelineForEachRegex();
+
     [GeneratedRegex(@"(?i)(\$[\w?]+)\.([\w]+)", RegexOptions.None, 100)]
     private static partial Regex VariableMemberRegex();
 
     [GeneratedRegex(@"(?i)^(\$[\w?]+)", RegexOptions.None, 100)]
     private static partial Regex ReturnVariableRegex();
+
+    [GeneratedRegex(@"(?i)^(\$[\w?]+)(?:\s*(\[[^\]\r\n]+\]))?(?:\s*\.\s*([\w]+))*$", RegexOptions.None, 100)]
+    private static partial Regex CallArgumentVariableRegex();
+
+    [GeneratedRegex(@"(?is)(?:^|;)\s*([\w]+)\s*=\s*([^;]+)", RegexOptions.None, 100)]
+    private static partial Regex HashtableEntryRegex();
 
     [GeneratedRegex(@"(?i)^\$matches\s*\[[^\]\r\n]+\](?:\.Trim\([^\r\n)]*\))*", RegexOptions.None, 100)]
     private static partial Regex MatchesCaptureExpressionRegex();
@@ -902,4 +1411,17 @@ internal static partial class PowerShellFunctionAnalyzer
         TypeSymbol Type,
         string? Description,
         TextSpan DeclarationSpan);
+
+    private readonly record struct ParameterKey(string Function, string Parameter);
+
+    private sealed record FunctionModel(
+        string Name,
+        int DeclarationIndex,
+        int HeaderIndex,
+        int OpenBrace,
+        int CloseBrace,
+        IReadOnlyList<FunctionModelParameter> Parameters);
+
+    private sealed record FunctionModelParameter(string Name, TypeSymbol DeclaredType);
+
 }

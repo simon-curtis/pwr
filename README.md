@@ -109,11 +109,26 @@ parameters, foreach variables, and function-local reads within the document.
 `FileInfo[]`; function-local foreach variables then inherit `FileInfo`.
 Empty hashtables grow structural types through indexed assignments. Guarded
 entries remain optional, so `[string]` assignments appear as `Key?: string`.
+Hashtable parameter shapes are also inferred conservatively from user-defined
+function calls. Known shapes flow through forwarded parameters, indexed array
+arguments, `foreach` variables, and `ForEach-Object`'s `$_`; member hover marks
+properties absent from some known callers as optional possible properties.
+For `List[object]` plans, structural element types are recovered from
+`.Add([pscustomobject]@{ ... })` mutations and member arguments such as
+`-Step $item.Step` retain the nested hashtable shape. Document-scope `foreach`
+variables use this same element resolver for variable and member hover, Go to
+Definition, and inlay hints.
+Script and function bodies share one scope-analysis pass. Assignments inside
+`if`, `while`, `try`, and similar control-flow blocks therefore use the same
+constructor, collection, variable, and member inference without separate
+top-level implementations.
 Within functions, `@{}` infers `hashtable`, while `[ordered]@{}` infers the
 runtime `OrderedDictionary` type and retains its imported .NET members.
 Runtime `.NET` metadata supplies types and members for static constructors,
 including generic element types such as `List[string]` and its `Add(string)`
 method from `[System.Collections.Generic.List[string]]::new()`.
+Static constructors at document scope use the same inference, so a top-level
+`[System.Collections.Generic.List[object]]::new()` is shown as `List[object]`.
 `New-Object` positional and `-TypeName` forms use the same importer, allowing
 subsequent method calls to propagate their reflected return types.
 Static .NET calls receive the same treatment, so assignments such as

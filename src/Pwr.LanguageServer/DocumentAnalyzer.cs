@@ -139,7 +139,7 @@ public static class DocumentAnalyzer
         AddAutomaticVariableOccurrences(source, occurrences);
         AddBuiltInCommandOccurrences(source, occurrences);
         PowerShellHashtableAnalyzer.AddOccurrences(source, occurrences);
-        PowerShellFunctionAnalyzer.AddOccurrences(source, occurrences, hints, diagnostics);
+        PowerShellFunctionAnalyzer.AddOccurrences(source, variables, occurrences, hints, diagnostics);
 
         return new DocumentAnalysis(diagnostics, occurrences, hints);
     }
