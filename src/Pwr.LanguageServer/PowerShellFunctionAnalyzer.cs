@@ -94,6 +94,14 @@ internal static partial class PowerShellFunctionAnalyzer
 
 
         InferFunctionAssignments(body, variables);
+        AddAssignmentDefinitionsAndHints(
+            source,
+            text,
+            body,
+            bodyOffset,
+            variables,
+            definitions,
+            inlayHints);
 
         foreach (Match loop in ForeachVariableRegex().Matches(body))
         {
@@ -177,16 +185,41 @@ internal static partial class PowerShellFunctionAnalyzer
         }
     }
 
-    private static TypeSymbol ResolveParameterType(string typeName)
+    private static void AddAssignmentDefinitionsAndHints(
+        SourceText source,
+        string text,
+        string body,
+        int bodyOffset,
+        Dictionary<string, TypeSymbol> variables,
+        Dictionary<string, TextSpan> definitions,
+        List<LspInlayHint> inlayHints)
     {
-        var normalized = typeName.Replace(" ", string.Empty, StringComparison.Ordinal);
-        return TypeSymbol.Lookup(normalized) ?? normalized.ToLowerInvariant() switch
+        foreach (Match assignment in SimpleAssignmentRegex().Matches(body))
         {
-            "system.string" => TypeSymbol.String,
-            "system.string[]" => TypeSymbol.StringArray,
-            _ => TypeSymbol.Any,
-        };
+            var variable = assignment.Groups[1];
+            if (definitions.ContainsKey(variable.Value) ||
+                !variables.TryGetValue(variable.Value, out var type) ||
+                type == TypeSymbol.Any ||
+                type == TypeSymbol.Null)
+            {
+                continue;
+            }
+
+            var characterOffset = bodyOffset + variable.Index;
+            var declarationSpan = CreateUtf8Span(text, characterOffset, variable.Length);
+            definitions[variable.Value] = declarationSpan;
+            var hintByteOffset = Encoding.UTF8.GetByteCount(
+                text.AsSpan(0, characterOffset + variable.Length));
+            var hintPosition = source.GetLspPosition(hintByteOffset);
+            inlayHints.Add(new LspInlayHint(
+                new LspPosition(hintPosition.Line, hintPosition.Column),
+                $": {type.Name}",
+                Kind: 1));
+        }
     }
+
+    private static TypeSymbol ResolveParameterType(string typeName)
+        => DotNetSymbolCatalog.Resolve(typeName) ?? TypeSymbol.Any;
 
     private static Dictionary<string, string> GetParameterDescriptions(
         string text,
@@ -330,11 +363,29 @@ internal static partial class PowerShellFunctionAnalyzer
         {
             return new TypeSymbol("DirectoryInfo[]", typeof(DirectoryInfo[]), ElementType: TypeSymbol.DirectoryInfo);
         }
+        var newObject = NewObjectRegex().Match(expression);
+        if (newObject.Success)
+        {
+            return DotNetSymbolCatalog.Resolve(newObject.Groups[1].Value) ?? TypeSymbol.Any;
+        }
+        var constructor = StaticConstructorRegex().Match(expression);
+        if (constructor.Success)
+        {
+            return ResolveParameterType(constructor.Groups[1].Value);
+        }
         if (MatchesCaptureExpressionRegex().IsMatch(expression)) return TypeSymbol.String;
         if (expression[0] is '\'' or '"') return TypeSymbol.String;
         if (expression.Equals("$true", StringComparison.OrdinalIgnoreCase) ||
             expression.Equals("$false", StringComparison.OrdinalIgnoreCase)) return TypeSymbol.Bool;
         if (long.TryParse(expression, out _)) return TypeSymbol.Int;
+
+        var methodCall = VariableMethodCallRegex().Match(expression);
+        if (methodCall.Success &&
+            variables.TryGetValue(methodCall.Groups[1].Value, out var receiver) &&
+            DotNetSymbolCatalog.TryGetMember(receiver, methodCall.Groups[2].Value, out var method))
+        {
+            return method.Type;
+        }
 
         var variable = ReturnVariableRegex().Match(expression);
         return variable.Success && variables.TryGetValue(variable.Groups[1].Value, out var variableType)
@@ -381,6 +432,22 @@ internal static partial class PowerShellFunctionAnalyzer
                     source,
                     occurrences);
             }
+            else if (DotNetSymbolCatalog.TryGetMember(receiver, name, out var dotNetMember))
+            {
+                AddMemberOccurrence(
+                    $".{name}",
+                    dotNetMember.Type.Name,
+                    dotNetMember.Description,
+                    dotNetMember.Kind,
+                    receiver.Name,
+                    dotNetMember.Signature,
+                    member.Groups[2],
+                    bodyOffset,
+                    text,
+                    source,
+                    occurrences,
+                    dotNetMember.DescriptionProvider);
+            }
         }
     }
 
@@ -395,7 +462,8 @@ internal static partial class PowerShellFunctionAnalyzer
         int offset,
         string text,
         SourceText source,
-        List<SymbolOccurrence> occurrences) => occurrences.Add(DocumentAnalyzer.CreateRichOccurrence(
+        List<SymbolOccurrence> occurrences,
+        Func<string?>? descriptionProvider = null) => occurrences.Add(DocumentAnalyzer.CreateRichOccurrence(
             name,
             CreateUtf8Span(text, offset + member.Index - 1, member.Length + 1),
             type,
@@ -403,7 +471,8 @@ internal static partial class PowerShellFunctionAnalyzer
             kind,
             module,
             signature,
-            source));
+            source,
+            descriptionProvider: descriptionProvider));
 
     private static TypeSymbol InferReturnType(
         string body,
@@ -721,6 +790,15 @@ internal static partial class PowerShellFunctionAnalyzer
 
     [GeneratedRegex(@"(?i)^@\(\s*Get-ChildItem\b[^\r\n]*\s-Directory(?:\s|\)|$)", RegexOptions.None, 100)]
     private static partial Regex GetChildItemDirectoryArrayRegex();
+
+    [GeneratedRegex(@"(?i)^\[((?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])+)\]\s*::\s*new\s*\(", RegexOptions.None, 100)]
+    private static partial Regex StaticConstructorRegex();
+
+    [GeneratedRegex(@"(?i)^New-Object\s+(?:-TypeName\s+)?([^\s;|]+)", RegexOptions.None, 100)]
+    private static partial Regex NewObjectRegex();
+
+    [GeneratedRegex(@"(?i)^(\$[\w?]+)\.([\w]+)\s*\(", RegexOptions.None, 100)]
+    private static partial Regex VariableMethodCallRegex();
 
     [GeneratedRegex(@"(?im)^\s*(\$[\w?]+)\s*=\s*([^\r\n;]+)", RegexOptions.None, 100)]
     private static partial Regex SimpleAssignmentRegex();

@@ -402,6 +402,89 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_GenericListConstructor_InfersListAndElementTypes()
+    {
+        const string text = """
+            function New-Batches {
+                $batches = [System.Collections.Generic.List[string]]::new()
+                $batches.Add('first')
+                foreach ($batch in $batches) {
+                    $batch.Trim()
+                }
+                return $batches
+            }
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///batches.ps1", text);
+        var assignment = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$batches", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("List assignment hover was not produced.");
+        var loopVariable = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$batch in", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("List element hover was not produced.");
+        var addMethod = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf(".Add", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Imported List.Add hover was not produced.");
+        var returnedValue = analysis.GetHover(ToLspPosition(
+            source,
+            text.LastIndexOf("$batches", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Returned list hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(assignment.Value).Contains("$batches: List[string]");
+        await Assert.That(loopVariable.Value).Contains("$batch: string");
+        await Assert.That(addMethod.Value).Contains("void Add(string item)");
+        await Assert.That(addMethod.Value).Contains("Imported .NET method");
+        await Assert.That(returnedValue.Value).Contains("$batches: List[string]");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": List[string]");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": string");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_NewObject_ImportsDotNetTypeAndMethodReturnTypes()
+    {
+        const string text = """
+            function Open-Database {
+                param([string]$ConnectionString)
+                $conn = New-Object System.Data.SqlClient.SqlConnection $ConnectionString
+                $cmd = $conn.CreateCommand()
+                $conn.Open()
+                $conn.Close()
+            }
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///database.ps1", text);
+        var connection = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$conn =", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("SqlConnection hover was not produced.");
+        var createCommand = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf(".CreateCommand", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("CreateCommand hover was not produced.");
+        var command = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$cmd =", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("SqlCommand hover was not produced.");
+        var openMethod = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf(".Open", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("SqlConnection.Open hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(connection.Value).Contains("$conn: SqlConnection");
+        await Assert.That(createCommand.Value).Contains("SqlCommand CreateCommand()");
+        await Assert.That(command.Value).Contains("$cmd: SqlCommand");
+        await Assert.That(openMethod.Value).Contains(
+            "Opens a database connection with the property settings specified by the ConnectionString.");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": SqlConnection");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": SqlCommand");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_ArrayOfHashtables_InfersMergedDuckType()
     {
         const string text = """

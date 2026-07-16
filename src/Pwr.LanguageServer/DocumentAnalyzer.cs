@@ -52,9 +52,10 @@ public sealed class DocumentAnalysis(
                     var typeLabel = occurrence.Kind.Equals("Parameter", StringComparison.Ordinal)
                         ? "Type"
                         : "Returns";
-                    var description = string.IsNullOrWhiteSpace(occurrence.Description)
+                    var occurrenceDescription = occurrence.DescriptionProvider?.Invoke() ?? occurrence.Description;
+                    var description = string.IsNullOrWhiteSpace(occurrenceDescription)
                         ? string.Empty
-                        : $"\n\n{occurrence.Description}";
+                        : $"\n\n{occurrenceDescription}";
                     return new LspHover(
                         $"```powershell\n{occurrence.Signature}\n```\n\n" +
                         $"**{occurrence.Kind}** · `{occurrence.Module}`\n\n" +
@@ -484,7 +485,8 @@ public static class DocumentAnalyzer
         string module,
         string signature,
         SourceText source,
-        TextSpan? definitionSpan = null)
+        TextSpan? definitionSpan = null,
+        Func<string?>? descriptionProvider = null)
     {
         var start = source.GetLspPosition(span.Start);
         var end = source.GetLspPosition(span.End);
@@ -498,7 +500,8 @@ public static class DocumentAnalyzer
             kind,
             module,
             signature,
-            definitionSpan is null ? null : CreateRange(definitionSpan.Value, source));
+            definitionSpan is null ? null : CreateRange(definitionSpan.Value, source),
+            descriptionProvider);
     }
 
     private static LspRange CreateRange(TextSpan span, SourceText source)
@@ -1205,4 +1208,5 @@ public sealed record SymbolOccurrence(
     string? Kind = null,
     string? Module = null,
     string? Signature = null,
-    LspRange? DefinitionRange = null);
+    LspRange? DefinitionRange = null,
+    Func<string?>? DescriptionProvider = null);

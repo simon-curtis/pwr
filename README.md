@@ -109,6 +109,15 @@ parameters, foreach variables, and function-local reads within the document.
 `FileInfo[]`; function-local foreach variables then inherit `FileInfo`.
 Empty hashtables grow structural types through indexed assignments. Guarded
 entries remain optional, so `[string]` assignments appear as `Key?: string`.
+Runtime `.NET` metadata supplies types and members for static constructors,
+including generic element types such as `List[string]` and its `Add(string)`
+method from `[System.Collections.Generic.List[string]]::new()`.
+`New-Object` positional and `-TypeName` forms use the same importer, allowing
+subsequent method calls to propagate their reflected return types.
+Imported member hover loads matching XML documentation lazily from adjacent
+files, the NuGet package cache, or installed .NET reference packs. Documentation
+is cached per assembly, keeping XML parsing out of document analysis and making
+subsequent hover lookups memory-only.
 
 Built-in command hover uses a generated baseline catalog containing cmdlets,
 functions, and aliases from PowerShell's shipped modules. The catalog records
