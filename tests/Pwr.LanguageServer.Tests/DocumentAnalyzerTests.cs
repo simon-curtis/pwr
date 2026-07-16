@@ -74,13 +74,18 @@ public sealed class DocumentAnalyzerTests
         var analysis = DocumentAnalyzer.AnalyzeDocument("file:///sqlcmd.ps1", text);
         var function = analysis.GetHover(new LspPosition(0, 12)) ??
             throw new InvalidOperationException("Function hover was not produced.");
-        var returnTypeHint = await Assert.That(analysis.InlayHints).HasSingleItem();
+        var rawValue = analysis.GetHover(new LspPosition(3, 15)) ??
+            throw new InvalidOperationException("Foreach value hover was not produced.");
+        var returnTypeHint = analysis.InlayHints.Single(hint => hint.Label == ": void");
+        var loopTypeHint = analysis.InlayHints.Single(hint => hint.Position == new LspPosition(3, 17));
 
         await Assert.That(analysis.Diagnostics).IsEmpty();
         await Assert.That(function.Value).Contains("function Read-SqlcmdBatches(");
         await Assert.That(function.Value).Contains("): void");
         await Assert.That(returnTypeHint.Label).IsEqualTo(": void");
         await Assert.That(returnTypeHint.Position).IsEqualTo(new LspPosition(0, 27));
+        await Assert.That(loopTypeHint.Label).IsEqualTo(": string");
+        await Assert.That(rawValue.Value).Contains("$raw: string");
     }
 
     [Test]
@@ -129,6 +134,45 @@ public sealed class DocumentAnalyzerTests
         await Assert.That(literalPath.Value).Contains("Wildcard characters are not interpreted.");
         await Assert.That(literalPath.Range).IsEqualTo(
             new LspRange(new LspPosition(7, 39), new LspPosition(7, 51)));
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_UserSymbols_NavigateToDefinitions()
+    {
+        const string uri = "file:///navigation.ps1";
+        const string text = """
+            function Process-Lines {
+                param([string[]]$Lines)
+                foreach ($raw in $Lines) {
+                    $value = $raw
+                    $value
+                }
+            }
+            Process-Lines -Lines @()
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument(uri, text);
+        var function = analysis.GetDefinition(new LspPosition(7, 2), uri) ??
+            throw new InvalidOperationException("Function definition was not produced.");
+        var parameter = analysis.GetDefinition(new LspPosition(7, 16), uri) ??
+            throw new InvalidOperationException("Parameter definition was not produced.");
+        var loopVariable = analysis.GetDefinition(new LspPosition(3, 19), uri) ??
+            throw new InvalidOperationException("Foreach definition was not produced.");
+        var local = analysis.GetDefinition(new LspPosition(4, 10), uri) ??
+            throw new InvalidOperationException("Local definition was not produced.");
+
+        await Assert.That(function).IsEqualTo(new LspLocation(
+            uri,
+            new LspRange(new LspPosition(0, 9), new LspPosition(0, 22))));
+        await Assert.That(parameter).IsEqualTo(new LspLocation(
+            uri,
+            new LspRange(new LspPosition(1, 20), new LspPosition(1, 26))));
+        await Assert.That(loopVariable).IsEqualTo(new LspLocation(
+            uri,
+            new LspRange(new LspPosition(2, 13), new LspPosition(2, 17))));
+        await Assert.That(local).IsEqualTo(new LspLocation(
+            uri,
+            new LspRange(new LspPosition(3, 8), new LspPosition(3, 14))));
     }
 
     [Test]

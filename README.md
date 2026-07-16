@@ -98,6 +98,10 @@ shown as strings across the complete expression, such as `$Matches[1]`.
 String-returning `.Trim()` chains preserve that type for method hover and
 function return inference. Assigning such a chain to a function-local variable
 also preserves `string` for the assignment and subsequent reads.
+Foreach loop variables inherit known collection element types and show an
+inline hint after the declaration, such as `$raw : string` for `[string[]]$Lines`.
+Go to Definition navigates user-defined function calls, named arguments,
+parameters, foreach variables, and function-local reads within the document.
 
 Built-in command hover uses a generated baseline catalog containing cmdlets,
 functions, and aliases from PowerShell's shipped modules. The catalog records

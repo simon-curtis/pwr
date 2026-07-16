@@ -83,6 +83,12 @@ public static class LanguageServerHost
                             await HoverAsync(connection, documents, message, hoverId, cancellationToken).ConfigureAwait(false);
                         }
                         break;
+                    case "textDocument/definition":
+                        if (message.Id is { } definitionId)
+                        {
+                            await DefinitionAsync(connection, documents, message, definitionId, cancellationToken).ConfigureAwait(false);
+                        }
+                        break;
                     case "textDocument/inlayHint":
                         if (message.Id is { } inlayHintId)
                         {
@@ -249,6 +255,20 @@ public static class LanguageServerHost
         }, cancellationToken);
     }
 
+    private static ValueTask DefinitionAsync(
+        LspConnection connection,
+        IReadOnlyDictionary<string, DocumentState> documents,
+        IncomingMessage message,
+        JsonRpcId id,
+        CancellationToken cancellationToken)
+    {
+        var uri = Require(message.Uri, "uri");
+        var definition = message.Line >= 0 && message.Character >= 0 && documents.TryGetValue(uri, out var state)
+            ? state.Analysis.GetDefinition(new LspPosition(message.Line, message.Character), uri)
+            : null;
+        return WriteResultAsync(connection, id, writer => WriteLocation(writer, definition), cancellationToken);
+    }
+
     private static ValueTask PublishDiagnosticsAsync(
         LspConnection connection,
         string uri,
@@ -283,6 +303,7 @@ public static class LanguageServerHost
             writer.WritePropertyName("capabilities");
             writer.WriteStartObject();
             writer.WriteBoolean("hoverProvider", true);
+            writer.WriteBoolean("definitionProvider", true);
             writer.WriteBoolean("inlayHintProvider", true);
             writer.WritePropertyName("textDocumentSync");
             writer.WriteStartObject();
@@ -379,6 +400,21 @@ public static class LanguageServerHost
         writer.WriteString("label", hint.Label);
         writer.WriteNumber("kind", hint.Kind);
         writer.WriteBoolean("paddingLeft", true);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteLocation(Utf8JsonWriter writer, LspLocation? location)
+    {
+        if (location is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("uri", location.Uri);
+        writer.WritePropertyName("range");
+        WriteRange(writer, location.Range);
         writer.WriteEndObject();
     }
 

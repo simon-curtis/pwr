@@ -100,12 +100,42 @@ public sealed class LanguageServerHostTests
         await Assert.That(messages).Count().IsEqualTo(5);
         var capabilities = messages[0].RootElement.GetProperty("result").GetProperty("capabilities");
         await Assert.That(capabilities.GetProperty("hoverProvider").GetBoolean()).IsTrue();
+        await Assert.That(capabilities.GetProperty("definitionProvider").GetBoolean()).IsTrue();
         await Assert.That(capabilities.GetProperty("inlayHintProvider").GetBoolean()).IsTrue();
         var hoverValue = messages[2].RootElement.GetProperty("result").GetProperty("contents").GetProperty("value").GetString();
         await Assert.That(hoverValue).Contains("$number: int");
         var hints = messages[3].RootElement.GetProperty("result");
         await Assert.That(hints.GetArrayLength()).IsEqualTo(1);
         await Assert.That(hints[0].GetProperty("label").GetString()).IsEqualTo(": int");
+        foreach (var message in messages)
+        {
+            message.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task Run_ReturnsFunctionDefinitionLocation()
+    {
+        var input = new MemoryStream();
+        WriteMessage(input, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///navigation.ps1","version":1,"text":"function Work { }\nWork"}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///navigation.ps1"},"position":{"line":1,"character":1}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":3,"method":"shutdown"}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"exit"}""");
+        input.Position = 0;
+        var output = new MemoryStream();
+
+        var exitCode = await LanguageServerHost.RunAsync(input, output, TextWriter.Null, CancellationToken.None);
+
+        await Assert.That(exitCode).IsEqualTo(0);
+        var messages = ReadMessages(output);
+        await Assert.That(messages).Count().IsEqualTo(4);
+        var location = messages[2].RootElement.GetProperty("result");
+        await Assert.That(location.GetProperty("uri").GetString()).IsEqualTo("file:///navigation.ps1");
+        var range = location.GetProperty("range");
+        await Assert.That(range.GetProperty("start").GetProperty("line").GetInt32()).IsEqualTo(0);
+        await Assert.That(range.GetProperty("start").GetProperty("character").GetInt32()).IsEqualTo(9);
+        await Assert.That(range.GetProperty("end").GetProperty("character").GetInt32()).IsEqualTo(13);
         foreach (var message in messages)
         {
             message.Dispose();

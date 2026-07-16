@@ -53,6 +53,7 @@ internal static partial class PowerShellFunctionAnalyzer
         var body = text[(openBrace + 1)..closeBrace];
         var bodyOffset = openBrace + 1;
         var variables = new Dictionary<string, TypeSymbol>(StringComparer.OrdinalIgnoreCase);
+        var definitions = new Dictionary<string, TextSpan>(StringComparer.OrdinalIgnoreCase);
         var parameterDisplay = new List<string>();
         var parameters = new List<FunctionParameter>();
         var parameterDescriptions = GetParameterDescriptions(text, function.Index, body);
@@ -65,21 +66,49 @@ internal static partial class PowerShellFunctionAnalyzer
                 var type = ResolveParameterType(parameter.Groups[1].Value);
                 var name = parameter.Groups[2].Value;
                 variables[name] = type;
+                var declarationCharacterOffset = bodyOffset + paramBlock.Groups[1].Index +
+                    parameter.Groups[2].Index;
+                var declarationSpan = CreateUtf8Span(
+                    text,
+                    declarationCharacterOffset,
+                    parameter.Groups[2].Length);
+                definitions[name] = declarationSpan;
                 parameterDisplay.Add($"[{type.Name}]{name}");
                 parameterDescriptions.TryGetValue(name[1..], out var description);
-                parameters.Add(new FunctionParameter(name[1..], type, description));
+                parameters.Add(new FunctionParameter(name[1..], type, description, declarationSpan));
             }
         }
 
-        foreach (Match loop in ForeachKeysRegex().Matches(body))
+        foreach (Match loop in ForeachVariableRegex().Matches(body))
         {
-            variables[loop.Groups[1].Value] = TypeSymbol.Any;
+            var loopVariable = loop.Groups[1];
+            var collectionName = loop.Groups[2].Value;
+            var elementType = variables.TryGetValue(collectionName, out var collectionType) &&
+                !loop.Groups[3].Success
+                    ? collectionType.ElementType ?? TypeSymbol.Any
+                    : TypeSymbol.Any;
+            variables[loopVariable.Value] = elementType;
+            definitions[loopVariable.Value] = CreateUtf8Span(
+                text,
+                bodyOffset + loopVariable.Index,
+                loopVariable.Length);
+            if (elementType != TypeSymbol.Any && elementType != TypeSymbol.Null)
+            {
+                var hintCharacterOffset = bodyOffset + loopVariable.Index + loopVariable.Length;
+                var hintByteOffset = Encoding.UTF8.GetByteCount(text.AsSpan(0, hintCharacterOffset));
+                var hintPosition = source.GetLspPosition(hintByteOffset);
+                inlayHints.Add(new LspInlayHint(
+                    new LspPosition(hintPosition.Line, hintPosition.Column),
+                    $": {elementType.Name}",
+                    Kind: 1));
+            }
         }
 
-        AddScopedVariableOccurrences(source, text, bodyOffset, closeBrace, variables, occurrences);
+        AddScopedVariableOccurrences(source, text, bodyOffset, closeBrace, variables, definitions, occurrences);
         AddKnownMembers(source, text, body, bodyOffset, variables, occurrences);
 
         var functionName = function.Groups[1];
+        var functionDeclarationSpan = CreateUtf8Span(text, functionName.Index, functionName.Length);
         var returnType = InferReturnType(body, variables, functionName.Value);
         var signature = $"function {functionName.Value}({string.Join(", ", parameterDisplay)}): {returnType.Name}";
         if (returnType != TypeSymbol.Any && returnType != TypeSymbol.Null)
@@ -94,13 +123,14 @@ internal static partial class PowerShellFunctionAnalyzer
 
         occurrences.Add(DocumentAnalyzer.CreateRichOccurrence(
             functionName.Value,
-            CreateUtf8Span(text, functionName.Index, functionName.Length),
+            functionDeclarationSpan,
             returnType.Name,
             "User-defined PowerShell function.",
             "Function",
             "script",
             signature,
-            source));
+            source,
+            functionDeclarationSpan));
 
         AddFunctionCallOccurrences(
             source,
@@ -110,6 +140,7 @@ internal static partial class PowerShellFunctionAnalyzer
             returnType,
             signature,
             parameters,
+            functionDeclarationSpan,
             occurrences);
     }
 
@@ -169,6 +200,7 @@ internal static partial class PowerShellFunctionAnalyzer
         int start,
         int end,
         Dictionary<string, TypeSymbol> variables,
+        Dictionary<string, TextSpan> definitions,
         List<SymbolOccurrence> occurrences)
     {
         var inSingleQuote = false;
@@ -192,19 +224,22 @@ internal static partial class PowerShellFunctionAnalyzer
             var tokenEnd = position + 1;
             while (tokenEnd < end && IsVariablePart(text[tokenEnd])) tokenEnd++;
             var name = text[position..tokenEnd];
+            var occurrenceSpan = CreateUtf8Span(text, position, tokenEnd - position);
             if (TryInferAssignment(text, tokenEnd, end, variables, out var assignedType))
             {
                 variables[name] = assignedType;
+                definitions.TryAdd(name, occurrenceSpan);
             }
 
             if (variables.TryGetValue(name, out var type))
             {
                 occurrences.Add(DocumentAnalyzer.CreateOccurrence(
                     name,
-                    CreateUtf8Span(text, position, tokenEnd - position),
+                    occurrenceSpan,
                     type.Name,
                     description: null,
-                    source));
+                    source,
+                    definitions.GetValueOrDefault(name)));
             }
 
             position = tokenEnd - 1;
@@ -431,6 +466,7 @@ internal static partial class PowerShellFunctionAnalyzer
         TypeSymbol returnType,
         string signature,
         IReadOnlyList<FunctionParameter> parameters,
+        TextSpan declarationSpan,
         List<SymbolOccurrence> occurrences)
     {
         foreach (Match call in Regex.Matches(
@@ -448,7 +484,8 @@ internal static partial class PowerShellFunctionAnalyzer
                 "Function",
                 "script",
                 signature,
-                source));
+                source,
+                declarationSpan));
             AddFunctionParameterOccurrences(source, text, call, name, parameters, occurrences);
         }
     }
@@ -480,7 +517,8 @@ internal static partial class PowerShellFunctionAnalyzer
                 "Parameter",
                 functionName,
                 $"-{parameter.Name} <{parameter.Type.Name}>",
-                source));
+                source,
+                parameter.DeclarationSpan));
         }
     }
 
@@ -554,8 +592,8 @@ internal static partial class PowerShellFunctionAnalyzer
     [GeneratedRegex(@"(?i)(?<![\w-])-([\w?]+)(?![\w-])", RegexOptions.None, 100)]
     private static partial Regex NamedArgumentRegex();
 
-    [GeneratedRegex(@"(?i)\bforeach\s*\(\s*(\$[\w?]+)\s+in\s+(\$[\w?]+)\.Keys\s*\)", RegexOptions.None, 100)]
-    private static partial Regex ForeachKeysRegex();
+    [GeneratedRegex(@"(?i)\bforeach\s*\(\s*(\$[\w?]+)\s+in\s+(\$[\w?]+)(\s*\.\s*Keys)?\s*\)", RegexOptions.None, 100)]
+    private static partial Regex ForeachVariableRegex();
 
     [GeneratedRegex(@"(?i)(\$[\w?]+)\.([\w]+)", RegexOptions.None, 100)]
     private static partial Regex VariableMemberRegex();
@@ -575,5 +613,9 @@ internal static partial class PowerShellFunctionAnalyzer
     [GeneratedRegex(@"^[\w-]+", RegexOptions.None, 100)]
     private static partial Regex LeadingCommandRegex();
 
-    private sealed record FunctionParameter(string Name, TypeSymbol Type, string? Description);
+    private sealed record FunctionParameter(
+        string Name,
+        TypeSymbol Type,
+        string? Description,
+        TextSpan DeclarationSpan);
 }

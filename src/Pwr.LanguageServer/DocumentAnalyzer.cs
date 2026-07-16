@@ -17,6 +17,8 @@ public sealed record LspHover(string Value, LspRange Range);
 
 public sealed record LspInlayHint(LspPosition Position, string Label, int Kind);
 
+public sealed record LspLocation(string Uri, LspRange Range);
+
 public sealed class DocumentAnalysis(
     IReadOnlyList<LspDiagnostic> diagnostics,
     IReadOnlyList<SymbolOccurrence> occurrences,
@@ -25,6 +27,19 @@ public sealed class DocumentAnalysis(
     public IReadOnlyList<LspDiagnostic> Diagnostics { get; } = diagnostics;
 
     public IReadOnlyList<LspInlayHint> InlayHints { get; } = inlayHints;
+
+    public LspLocation? GetDefinition(LspPosition position, string uri)
+    {
+        foreach (var occurrence in occurrences)
+        {
+            if (occurrence.DefinitionRange is not null && Contains(occurrence.Range, position))
+            {
+                return new LspLocation(uri, occurrence.DefinitionRange);
+            }
+        }
+
+        return null;
+    }
 
     public LspHover? GetHover(LspPosition position)
     {
@@ -414,7 +429,8 @@ public static class DocumentAnalyzer
         TextSpan span,
         string typeName,
         string? description,
-        SourceText source)
+        SourceText source,
+        TextSpan? definitionSpan = null)
     {
         var start = source.GetLspPosition(span.Start);
         var end = source.GetLspPosition(span.End);
@@ -424,7 +440,8 @@ public static class DocumentAnalyzer
             new LspRange(
                 new LspPosition(start.Line, start.Column),
                 new LspPosition(end.Line, end.Column)),
-            description);
+            description,
+            DefinitionRange: definitionSpan is null ? null : CreateRange(definitionSpan.Value, source));
     }
 
     internal static SymbolOccurrence CreateRichOccurrence(
@@ -435,7 +452,8 @@ public static class DocumentAnalyzer
         string kind,
         string module,
         string signature,
-        SourceText source)
+        SourceText source,
+        TextSpan? definitionSpan = null)
     {
         var start = source.GetLspPosition(span.Start);
         var end = source.GetLspPosition(span.End);
@@ -448,7 +466,17 @@ public static class DocumentAnalyzer
             description,
             kind,
             module,
-            signature);
+            signature,
+            definitionSpan is null ? null : CreateRange(definitionSpan.Value, source));
+    }
+
+    private static LspRange CreateRange(TextSpan span, SourceText source)
+    {
+        var start = source.GetLspPosition(span.Start);
+        var end = source.GetLspPosition(span.End);
+        return new LspRange(
+            new LspPosition(start.Line, start.Column),
+            new LspPosition(end.Line, end.Column));
     }
 
     private static void AddAutomaticVariableOccurrences(
@@ -1145,4 +1173,5 @@ public sealed record SymbolOccurrence(
     string? Description,
     string? Kind = null,
     string? Module = null,
-    string? Signature = null);
+    string? Signature = null,
+    LspRange? DefinitionRange = null);
