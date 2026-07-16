@@ -568,6 +568,7 @@ public static class DocumentAnalyzer
                 occurrenceSpan = indexedSpan;
                 occurrenceType = TypeSymbol.String.Name;
                 occurrenceDescription = "Text captured by the most recent successful regular-expression match.";
+                AddCapturedStringMethodOccurrences(source, text, indexedSpan.End, occurrences);
             }
 
             var start = source.GetLspPosition(occurrenceSpan.Start);
@@ -670,6 +671,76 @@ public static class DocumentAnalyzer
         indexedSpan = default;
         return false;
     }
+
+    private static void AddCapturedStringMethodOccurrences(
+        SourceText source,
+        ReadOnlySpan<byte> text,
+        int start,
+        List<SymbolOccurrence> occurrences)
+    {
+        var position = start;
+        while (position < text.Length && text[position] == (byte)'.')
+        {
+            var memberStart = position;
+            var nameStart = ++position;
+            while (position < text.Length && IsAsciiLetter(text[position])) position++;
+            if (position == nameStart) return;
+
+            var name = source.GetText(TextSpan.FromBounds(nameStart, position));
+            while (position < text.Length && text[position] is (byte)' ' or (byte)'\t') position++;
+            if (position >= text.Length || text[position] != (byte)'(' ||
+                !name.Equals("Trim", StringComparison.OrdinalIgnoreCase)) return;
+
+            var closeParenthesis = FindClosingParenthesis(text, position);
+            if (closeParenthesis < 0) return;
+
+            var hasArguments = false;
+            for (var argumentPosition = position + 1; argumentPosition < closeParenthesis; argumentPosition++)
+            {
+                if (text[argumentPosition] is not (byte)' ' and not (byte)'\t')
+                {
+                    hasArguments = true;
+                    break;
+                }
+            }
+            occurrences.Add(CreateRichOccurrence(
+                $".{name}",
+                TextSpan.FromBounds(memberStart, nameStart + name.Length),
+                TypeSymbol.String.Name,
+                "Returns a copy of the string with leading and trailing characters removed.",
+                "Method",
+                TypeSymbol.String.Name,
+                hasArguments ? "string Trim(params char[] trimChars)" : "string Trim()",
+                source));
+            position = closeParenthesis + 1;
+        }
+    }
+
+    private static int FindClosingParenthesis(ReadOnlySpan<byte> text, int openParenthesis)
+    {
+        var depth = 1;
+        var quote = (byte)0;
+        for (var position = openParenthesis + 1; position < text.Length; position++)
+        {
+            var current = text[position];
+            if (quote != 0)
+            {
+                if (current == (byte)'`') position++;
+                else if (current == quote) quote = 0;
+                continue;
+            }
+
+            if (current is (byte)'\'' or (byte)'"') quote = current;
+            else if (current == (byte)'(') depth++;
+            else if (current == (byte)')' && --depth == 0) return position;
+            else if (current is (byte)'\r' or (byte)'\n') return -1;
+        }
+
+        return -1;
+    }
+
+    private static bool IsAsciiLetter(byte value) =>
+        value is >= (byte)'a' and <= (byte)'z' or >= (byte)'A' and <= (byte)'Z';
 
     private static TextSpan ScanVariable(ReadOnlySpan<byte> text, int start)
     {

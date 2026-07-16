@@ -95,6 +95,9 @@ available. Named arguments on nested built-in commands also use the generated
 command catalog for parameter type hover, including switches.
 After a regular-expression match operator, indexed `$Matches` captures are
 shown as strings across the complete expression, such as `$Matches[1]`.
+String-returning `.Trim()` chains preserve that type for method hover and
+function return inference. Assigning such a chain to a function-local variable
+also preserves `string` for the assignment and subsequent reads.
 
 Built-in command hover uses a generated baseline catalog containing cmdlets,
 functions, and aliases from PowerShell's shipped modules. The catalog records

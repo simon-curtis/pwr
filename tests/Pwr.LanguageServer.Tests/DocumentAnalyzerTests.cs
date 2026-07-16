@@ -153,6 +153,60 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_MatchesTrimChain_IsStringMethodAndFunctionReturn()
+    {
+        const string text = """
+            function Get-Capture {
+                param([string]$Text)
+                if ($Text -match '^(key)=(.+)$') {
+                    return $matches[2].Trim().Trim('"')
+                }
+            }
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///capture.ps1", text);
+        var function = analysis.GetHover(new LspPosition(0, 12)) ??
+            throw new InvalidOperationException("Function hover was not produced.");
+        var firstTrim = analysis.GetHover(new LspPosition(3, 28)) ??
+            throw new InvalidOperationException("First Trim method hover was not produced.");
+        var secondTrim = analysis.GetHover(new LspPosition(3, 35)) ??
+            throw new InvalidOperationException("Chained Trim method hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(function.Value).Contains("function Get-Capture([string]$Text): string");
+        await Assert.That(firstTrim.Value).Contains("string Trim()");
+        await Assert.That(secondTrim.Value).Contains("string Trim(params char[] trimChars)");
+        await Assert.That(firstTrim.Value).Contains("Returns: `string`");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_MatchesTrimAssignment_InfersLocalString()
+    {
+        const string text = """
+            function Get-IncludePath {
+                param([string]$Line)
+                if ($Line -match '^:r\s+(.+)$') {
+                    $inc = $matches[1].Trim().Trim('"')
+                    return $inc
+                }
+            }
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///include.ps1", text);
+        var assignment = analysis.GetHover(new LspPosition(3, 9)) ??
+            throw new InvalidOperationException("Local assignment hover was not produced.");
+        var returnedValue = analysis.GetHover(new LspPosition(4, 16)) ??
+            throw new InvalidOperationException("Local return hover was not produced.");
+        var function = analysis.GetHover(new LspPosition(0, 12)) ??
+            throw new InvalidOperationException("Function hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(assignment.Value).Contains("$inc: string");
+        await Assert.That(returnedValue.Value).Contains("$inc: string");
+        await Assert.That(function.Value).Contains("function Get-IncludePath([string]$Line): string");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_ArrayOfHashtables_InfersMergedDuckType()
     {
         const string text = """

@@ -192,6 +192,11 @@ internal static partial class PowerShellFunctionAnalyzer
             var tokenEnd = position + 1;
             while (tokenEnd < end && IsVariablePart(text[tokenEnd])) tokenEnd++;
             var name = text[position..tokenEnd];
+            if (TryInferAssignment(text, tokenEnd, end, variables, out var assignedType))
+            {
+                variables[name] = assignedType;
+            }
+
             if (variables.TryGetValue(name, out var type))
             {
                 occurrences.Add(DocumentAnalyzer.CreateOccurrence(
@@ -204,6 +209,64 @@ internal static partial class PowerShellFunctionAnalyzer
 
             position = tokenEnd - 1;
         }
+    }
+
+    private static bool TryInferAssignment(
+        string text,
+        int variableEnd,
+        int scopeEnd,
+        IReadOnlyDictionary<string, TypeSymbol> variables,
+        out TypeSymbol type)
+    {
+        var position = variableEnd;
+        while (position < scopeEnd && text[position] is ' ' or '\t') position++;
+        if (position >= scopeEnd || text[position] != '=' ||
+            position + 1 < scopeEnd && text[position + 1] == '=')
+        {
+            type = TypeSymbol.Any;
+            return false;
+        }
+
+        var expressionStart = position + 1;
+        while (expressionStart < scopeEnd && text[expressionStart] is ' ' or '\t') expressionStart++;
+        var expressionEnd = expressionStart;
+        var quote = '\0';
+        var parenthesisDepth = 0;
+        for (; expressionEnd < scopeEnd; expressionEnd++)
+        {
+            var current = text[expressionEnd];
+            if (quote != '\0')
+            {
+                if (current == '`') expressionEnd++;
+                else if (current == quote) quote = '\0';
+                continue;
+            }
+
+            if (current is '\'' or '"') quote = current;
+            else if (current == '(') parenthesisDepth++;
+            else if (current == ')' && parenthesisDepth > 0) parenthesisDepth--;
+            else if (parenthesisDepth == 0 && current is '\r' or '\n' or ';') break;
+        }
+
+        type = InferAssignedExpression(text[expressionStart..expressionEnd].Trim(), variables);
+        return true;
+    }
+
+    private static TypeSymbol InferAssignedExpression(
+        string expression,
+        IReadOnlyDictionary<string, TypeSymbol> variables)
+    {
+        if (expression.Length == 0) return TypeSymbol.Any;
+        if (MatchesCaptureExpressionRegex().IsMatch(expression)) return TypeSymbol.String;
+        if (expression[0] is '\'' or '"') return TypeSymbol.String;
+        if (expression.Equals("$true", StringComparison.OrdinalIgnoreCase) ||
+            expression.Equals("$false", StringComparison.OrdinalIgnoreCase)) return TypeSymbol.Bool;
+        if (long.TryParse(expression, out _)) return TypeSymbol.Int;
+
+        var variable = ReturnVariableRegex().Match(expression);
+        return variable.Success && variables.TryGetValue(variable.Groups[1].Value, out var variableType)
+            ? variableType
+            : TypeSymbol.Any;
     }
 
     private static void AddKnownMembers(
@@ -274,7 +337,7 @@ internal static partial class PowerShellFunctionAnalyzer
         foreach (Match match in StatementSegmentRegex().Matches(body))
         {
             var statement = match.Groups[1].Value.Trim();
-            var implicitOutput = InferImplicitOutput(statement, functionName);
+            var implicitOutput = InferImplicitOutput(statement, functionName, variables);
             if (implicitOutput is not null)
             {
                 outputTypes.Add(implicitOutput);
@@ -293,6 +356,11 @@ internal static partial class PowerShellFunctionAnalyzer
         string expression,
         IReadOnlyDictionary<string, TypeSymbol> variables)
     {
+        if (MatchesCaptureExpressionRegex().IsMatch(expression))
+        {
+            return TypeSymbol.String;
+        }
+
         var variable = ReturnVariableRegex().Match(expression);
         if (variable.Success && variables.TryGetValue(variable.Groups[1].Value, out var type))
         {
@@ -305,11 +373,21 @@ internal static partial class PowerShellFunctionAnalyzer
         return long.TryParse(expression, out _) ? TypeSymbol.Int : TypeSymbol.Any;
     }
 
-    private static TypeSymbol? InferImplicitOutput(string statement, string functionName)
+    private static TypeSymbol? InferImplicitOutput(
+        string statement,
+        string functionName,
+        IReadOnlyDictionary<string, TypeSymbol> variables)
     {
         if (statement.Length == 0 || statement[0] is ')' or ']') return null;
         if (statement.StartsWith("[void]", StringComparison.OrdinalIgnoreCase)) return null;
-        if (statement[0] == '$') return LooksLikeAssignment(statement) ? null : TypeSymbol.Any;
+        if (statement[0] == '$')
+        {
+            if (LooksLikeAssignment(statement)) return null;
+            var variable = ReturnVariableRegex().Match(statement);
+            return variable.Success && variables.TryGetValue(variable.Groups[1].Value, out var type)
+                ? type
+                : TypeSymbol.Any;
+        }
 
         var command = LeadingCommandRegex().Match(statement);
         if (!command.Success) return TypeSymbol.Any;
@@ -484,6 +562,9 @@ internal static partial class PowerShellFunctionAnalyzer
 
     [GeneratedRegex(@"(?i)^(\$[\w?]+)", RegexOptions.None, 100)]
     private static partial Regex ReturnVariableRegex();
+
+    [GeneratedRegex(@"(?i)^\$matches\s*\[[^\]\r\n]+\](?:\.Trim\([^\r\n)]*\))*", RegexOptions.None, 100)]
+    private static partial Regex MatchesCaptureExpressionRegex();
 
     [GeneratedRegex(@"(?im)\breturn(?:[ \t]+([^\r\n;}]+))?", RegexOptions.None, 100)]
     private static partial Regex ReturnStatementRegex();
