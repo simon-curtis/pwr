@@ -2,7 +2,7 @@
   "name": "pwr-language-support",
   "displayName": "PWR Language Support",
   "description": "Parser diagnostics and language support for PWR and PowerShell files.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "pwr-lang",
   "private": true,
   "license": "MIT",

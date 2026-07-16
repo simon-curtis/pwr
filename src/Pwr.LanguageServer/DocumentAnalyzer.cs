@@ -95,7 +95,7 @@ public static class DocumentAnalyzer
         var source = SourceText.From(text, uri);
         var options = IsTypedDocument(uri) ? LanguageOptions.Typed : LanguageOptions.PowerShell;
         using var syntaxTree = SyntaxTree.Parse(source, options);
-        var diagnostics = CreateDiagnostics(source, syntaxTree);
+        var diagnostics = CreateDiagnostics(source, syntaxTree).ToList();
         var occurrences = new List<SymbolOccurrence>();
         var hints = new List<LspInlayHint>();
         var variables = new Dictionary<string, TypeSymbol>(StringComparer.OrdinalIgnoreCase);
@@ -137,9 +137,25 @@ public static class DocumentAnalyzer
 
         AddAutomaticVariableOccurrences(source, occurrences);
         AddBuiltInCommandOccurrences(source, occurrences);
-        PowerShellFunctionAnalyzer.AddOccurrences(source, occurrences, hints);
+        PowerShellHashtableAnalyzer.AddOccurrences(source, occurrences);
+        PowerShellFunctionAnalyzer.AddOccurrences(source, occurrences, hints, diagnostics);
 
         return new DocumentAnalysis(diagnostics, occurrences, hints);
+    }
+
+    internal static LspDiagnostic CreateAnalyzerDiagnostic(
+        SourceText source,
+        string code,
+        string message)
+    {
+        var position = source.GetLspPosition(0);
+        var lspPosition = new LspPosition(position.Line, position.Column);
+        return new LspDiagnostic(
+            new LspRange(lspPosition, lspPosition),
+            Severity: 1,
+            Source: "pwr",
+            code,
+            message);
     }
 
     private static LspDiagnostic[] CreateDiagnostics(SourceText source, SyntaxTree syntaxTree)
@@ -208,6 +224,11 @@ public static class DocumentAnalyzer
         List<SymbolOccurrence> occurrences,
         SourceText source)
     {
+        if (expression.Entries.Count == 0)
+        {
+            return TypeSymbol.Hashtable;
+        }
+
         var properties = new List<TypePropertySymbol>(expression.Entries.Count);
         foreach (var entry in expression.Entries)
         {

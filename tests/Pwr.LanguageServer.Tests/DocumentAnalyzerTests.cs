@@ -223,6 +223,47 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_IndexedHashtableAssignments_GrowOptionalStringShape()
+    {
+        const string text = """
+            $vars = @{}
+            if ($Audit) {
+                if ($Audit.DataComparisonDateTime) { $vars['DataComparisonDateTime'] = [string]$Audit.DataComparisonDateTime }
+                if ($Audit.FinancialYear)          { $vars['FinancialYear']          = [string]$Audit.FinancialYear }
+            }
+            $vars
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///vars.ps1", text);
+        var initial = analysis.GetHover(ToLspPosition(source, text.IndexOf("$vars", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Initial hashtable hover was not produced.");
+        var financialMutation = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$vars['FinancialYear']", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Mutated hashtable hover was not produced.");
+        var property = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("FinancialYear']", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Hashtable property hover was not produced.");
+        var finalRead = analysis.GetHover(ToLspPosition(source, text.LastIndexOf("$vars", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Final hashtable hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(initial.Value).Contains("$vars: hashtable");
+        await Assert.That(financialMutation.Value).Contains("DataComparisonDateTime?: string");
+        await Assert.That(financialMutation.Value).Contains("FinancialYear?: string");
+        await Assert.That(property.Value).Contains("FinancialYear?: string");
+        await Assert.That(finalRead.Value).IsEqualTo(financialMutation.Value);
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": hashtable");
+    }
+
+    private static LspPosition ToLspPosition(SourceText source, int byteOffset)
+    {
+        var position = source.GetLspPosition(byteOffset);
+        return new LspPosition(position.Line, position.Column);
+    }
+
+    [Test]
     public async Task AnalyzeDocument_IndexedMatchesAfterMatch_IsCapturedString()
     {
         const string text = """
@@ -295,6 +336,69 @@ public sealed class DocumentAnalyzerTests
         await Assert.That(assignment.Value).Contains("$inc: string");
         await Assert.That(returnedValue.Value).Contains("$inc: string");
         await Assert.That(function.Value).Contains("function Get-IncludePath([string]$Line): string");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_ApostropheInCommentBeforeTypeTest_DoesNotDisableSemanticAnalysis()
+    {
+        const string text = """
+            function Invoke-SqlFile {
+                param([string]$Server, [string]$Path, [hashtable]$Audit)
+
+                if (-not ('System.Data.SqlClient.SqlConnection' -as [type])) {
+                    throw 'System.Data.SqlClient is not available in this PowerShell. Run in Windows PowerShell 5.1 or pwsh 7.x.'
+                }
+
+                # Seed sqlcmd vars from the current audit so the SQL steps don't hardcode the audit datetime.
+                $vars = @{}
+                if ($Audit) {
+                    if ($Audit.DataComparisonDateTime) { $vars['DataComparisonDateTime'] = [string]$Audit.DataComparisonDateTime }
+                    if ($Audit.FinancialYear)          { $vars['FinancialYear']          = [string]$Audit.FinancialYear }
+                }
+                $sb = [System.Text.StringBuilder]::new()
+                $batches = [System.Collections.Generic.List[string]]::new()
+                Read-SqlcmdBatches -Lines (Get-Content -LiteralPath $Path) -Vars $vars -Sb $sb -Batches $batches
+                if ($sb.Length -gt 0) { [void]$batches.Add($sb.ToString()) }
+
+                $cs = "Server=$Server;Database=master"
+                $conn = New-Object System.Data.SqlClient.SqlConnection $cs
+                $conn.Open()
+                try {
+                    foreach ($batch in $batches) {
+                        if ([string]::IsNullOrWhiteSpace($batch)) { continue }
+                        $cmd = $conn.CreateCommand()
+                        $reader = $cmd.ExecuteReader()
+                        try {
+                            do {
+                                if ($reader.FieldCount -gt 0) {
+                                    $cols = 0..($reader.FieldCount - 1) | ForEach-Object { $reader.GetName($_) }
+                                    $rows = [System.Collections.Generic.List[object]]::new()
+                                    while ($reader.Read()) {
+                                        $o = [ordered]@{}
+                                        for ($i = 0; $i -lt $reader.FieldCount; $i++) {
+                                            $o[[string]$cols[$i]] = $reader.GetValue($i)
+                                        }
+                                        $rows.Add([pscustomobject]$o)
+                                    }
+                                }
+                            } while ($reader.NextResult())
+                        }
+                        finally { $reader.Close() }
+                    }
+                }
+                finally { $conn.Close() }
+            }
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///invoke-sql-file.ps1", text);
+        var function = analysis.GetHover(new LspPosition(0, 12)) ??
+            throw new InvalidOperationException("Function hover was not produced.");
+        var variable = analysis.GetHover(new LspPosition(8, 6)) ??
+            throw new InvalidOperationException("Variable hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(function.Value).Contains("function Invoke-SqlFile");
+        await Assert.That(variable.Value).Contains("$vars:");
     }
 
     [Test]

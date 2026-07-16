@@ -378,6 +378,12 @@ internal sealed class Parser : IDisposable
             {
                 NextRawToken();
             }
+            else if (Current.Kind == SyntaxKind.PipeToken)
+            {
+                _ = ParseStructuralElements(
+                    stopAtStatementTerminator: false,
+                    closeKind: SyntaxKind.CloseParenthesisToken);
+            }
             else if (!IsSeparator(Current.Kind) && Current.Kind != SyntaxKind.CloseParenthesisToken)
             {
                 _diagnostics.Report(Current.Span, "Expected an array element separator.");

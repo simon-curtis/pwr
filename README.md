@@ -82,6 +82,9 @@ The extension provides live parser diagnostics for typed `.pwr` files and
 PowerShell `.ps1`, `.psm1`, and `.psd1` files. Diagnostics preserve the parser's
 UTF-8 byte spans while converting locations to the zero-based UTF-16
 coordinates required by LSP.
+Function-analysis failures are contained without disabling the rest of the
+document and are reported as `PWR1001` timeout or `PWR1002` structural-analysis
+diagnostics.
 
 Variable hover and inlay hints use flow-sensitive inference across the parsed
 top-level executable slice. A reassignment can therefore change a variable's
@@ -104,6 +107,8 @@ Go to Definition navigates user-defined function calls, named arguments,
 parameters, foreach variables, and function-local reads within the document.
 `Get-ChildItem -File` infers `FileInfo` output, while `@(...)` promotes it to
 `FileInfo[]`; function-local foreach variables then inherit `FileInfo`.
+Empty hashtables grow structural types through indexed assignments. Guarded
+entries remain optional, so `[string]` assignments appear as `Key?: string`.
 
 Built-in command hover uses a generated baseline catalog containing cmdlets,
 functions, and aliases from PowerShell's shipped modules. The catalog records

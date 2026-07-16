@@ -98,6 +98,20 @@ public sealed class SyntaxTreeTests
             tree.Root.Statements
                 .OfType<CompoundStatementSyntax>()
                 .SelectMany(statement => statement.Groups)
-                .Count()).IsGreaterThan(0);
+            .Count()).IsGreaterThan(0);
+    }
+
+    [Test]
+    public async Task Parse_TopLevelArrayPipeline_HasNoSeparatorDiagnostics()
+    {
+        const string source = "$failed = @($results | Where-Object Status -eq 'FAILED').Count";
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).IsEmpty();
+        var assignment = (AssignmentStatementSyntax)tree.Root.Statements.Single();
+        var member = (MemberAccessExpressionSyntax)assignment.Expression;
+        await Assert.That(member.Member.Text).IsEqualTo("Count");
+        await Assert.That(member.Expression).IsTypeOf<ArrayExpressionSyntax>();
     }
 }

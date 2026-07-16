@@ -10,22 +10,27 @@ internal static partial class PowerShellFunctionAnalyzer
     public static void AddOccurrences(
         SourceText source,
         List<SymbolOccurrence> occurrences,
-        List<LspInlayHint> inlayHints)
+        List<LspInlayHint> inlayHints,
+        List<LspDiagnostic> diagnostics)
     {
         try
         {
-            AddOccurrencesCore(source, occurrences, inlayHints);
+            AddOccurrencesCore(source, occurrences, inlayHints, diagnostics);
         }
         catch (RegexMatchTimeoutException)
         {
-            // Semantic enrichment is best-effort; a pathological function must never take down the LSP.
+            diagnostics.Add(DocumentAnalyzer.CreateAnalyzerDiagnostic(
+                source,
+                "PWR1001",
+                "PowerShell function analysis exceeded its time limit. Language features outside the affected analysis remain available."));
         }
     }
 
     private static void AddOccurrencesCore(
         SourceText source,
         List<SymbolOccurrence> occurrences,
-        List<LspInlayHint> inlayHints)
+        List<LspInlayHint> inlayHints,
+        List<LspDiagnostic> diagnostics)
     {
         var text = source.GetText(new TextSpan(0, source.Length));
         foreach (Match function in FunctionHeaderRegex().Matches(text))
@@ -34,6 +39,14 @@ internal static partial class PowerShellFunctionAnalyzer
             var closeBrace = FindMatchingBrace(text, openBrace);
             if (closeBrace < 0)
             {
+                if (diagnostics.Count == 0)
+                {
+                    diagnostics.Add(DocumentAnalyzer.CreateAnalyzerDiagnostic(
+                        source,
+                        "PWR1002",
+                        $"The body of function '{function.Groups[1].Value}' could not be analyzed. Other language features remain available."));
+                }
+
                 continue;
             }
 
@@ -597,14 +610,66 @@ internal static partial class PowerShellFunctionAnalyzer
     private static int FindMatchingBrace(string text, int openBrace)
     {
         var depth = 1;
-        var single = false;
+        var singleQuoted = false;
         var doubleQuoted = false;
+        var lineComment = false;
+        var blockComment = false;
         for (var index = openBrace + 1; index < text.Length; index++)
         {
             var current = text[index];
-            if (!doubleQuoted && current == '\'') { single = !single; continue; }
-            if (!single && current == '"') { doubleQuoted = !doubleQuoted; continue; }
-            if (single || doubleQuoted) continue;
+
+            if (lineComment)
+            {
+                if (current is '\r' or '\n') lineComment = false;
+                continue;
+            }
+
+            if (blockComment)
+            {
+                if (current == '#' && index + 1 < text.Length && text[index + 1] == '>')
+                {
+                    blockComment = false;
+                    index++;
+                }
+
+                continue;
+            }
+
+            if (!singleQuoted && current == '`')
+            {
+                index++;
+                continue;
+            }
+
+            if (!doubleQuoted && current == '\'')
+            {
+                if (singleQuoted && index + 1 < text.Length && text[index + 1] == '\'')
+                {
+                    index++;
+                }
+                else
+                {
+                    singleQuoted = !singleQuoted;
+                }
+
+                continue;
+            }
+
+            if (!singleQuoted && current == '"')
+            {
+                doubleQuoted = !doubleQuoted;
+                continue;
+            }
+
+            if (singleQuoted || doubleQuoted) continue;
+            if (current == '#') { lineComment = true; continue; }
+            if (current == '<' && index + 1 < text.Length && text[index + 1] == '#')
+            {
+                blockComment = true;
+                index++;
+                continue;
+            }
+
             if (current == '{') depth++;
             else if (current == '}' && --depth == 0) return index;
         }
