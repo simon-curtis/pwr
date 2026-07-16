@@ -121,7 +121,7 @@ internal static partial class PowerShellHashtableAnalyzer
         return new TextSpan(byteStart, byteLength);
     }
 
-    [GeneratedRegex(@"(?im)(\$[\w?]+)\s*=\s*@\{\s*\}", RegexOptions.None, 100)]
+    [GeneratedRegex(@"(?im)(\$[\w?]+)\s*=\s*(?:\[ordered\]\s*)?@\{\s*\}", RegexOptions.None, 100)]
     private static partial Regex EmptyHashtableRegex();
 
     [GeneratedRegex("""(?im)(\$[\w?]+)\s*\[\s*(['"])([^'"\r\n]+)\2\s*\]\s*=\s*([^\r\n;}]+)""", RegexOptions.None, 100)]

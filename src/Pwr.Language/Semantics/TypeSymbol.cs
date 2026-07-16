@@ -19,6 +19,9 @@ public sealed record TypeSymbol(
     public static TypeSymbol Null { get; } = new("null", typeof(object));
     public static TypeSymbol Void { get; } = new("void", typeof(void));
     public static TypeSymbol Hashtable { get; } = new("hashtable", typeof(System.Collections.Hashtable));
+    public static TypeSymbol OrderedDictionary { get; } = new(
+        "OrderedDictionary",
+        typeof(System.Collections.Specialized.OrderedDictionary));
     internal static TypeSymbol Error { get; } = new("<error>", typeof(object));
 
     public static TypeSymbol? Lookup(string name) => name.ToLowerInvariant() switch
@@ -33,6 +36,7 @@ public sealed record TypeSymbol(
         "directoryinfo" => DirectoryInfo,
         "void" => Void,
         "hashtable" => Hashtable,
+        "ordereddictionary" or "ordered" => OrderedDictionary,
         _ => null,
     };
 }

@@ -109,11 +109,19 @@ parameters, foreach variables, and function-local reads within the document.
 `FileInfo[]`; function-local foreach variables then inherit `FileInfo`.
 Empty hashtables grow structural types through indexed assignments. Guarded
 entries remain optional, so `[string]` assignments appear as `Key?: string`.
+Within functions, `@{}` infers `hashtable`, while `[ordered]@{}` infers the
+runtime `OrderedDictionary` type and retains its imported .NET members.
 Runtime `.NET` metadata supplies types and members for static constructors,
 including generic element types such as `List[string]` and its `Add(string)`
 method from `[System.Collections.Generic.List[string]]::new()`.
 `New-Object` positional and `-TypeName` forms use the same importer, allowing
 subsequent method calls to propagate their reflected return types.
+Static .NET calls receive the same treatment, so assignments such as
+`[System.IO.Path]::GetDirectoryName($Step.Path)` infer `string` and provide
+method hover from runtime metadata.
+`ForEach-Object` method projections also propagate imported return types and
+promote them to arrays; for example, projecting `DbDataReader.GetName()` over a
+range infers `string[]`.
 Imported member hover loads matching XML documentation lazily from adjacent
 files, the NuGet package cache, or installed .NET reference packs. Documentation
 is cached per assembly, keeping XML parsing out of document analysis and making

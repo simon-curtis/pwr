@@ -358,6 +358,8 @@ internal static partial class PowerShellFunctionAnalyzer
         IReadOnlyDictionary<string, TypeSymbol> variables)
     {
         if (expression.Length == 0) return TypeSymbol.Any;
+        if (OrderedHashtableLiteralRegex().IsMatch(expression)) return TypeSymbol.OrderedDictionary;
+        if (HashtableLiteralRegex().IsMatch(expression)) return TypeSymbol.Hashtable;
         if (GetChildItemFileArrayRegex().IsMatch(expression)) return TypeSymbol.FileInfoArray;
         if (GetChildItemDirectoryArrayRegex().IsMatch(expression))
         {
@@ -373,11 +375,36 @@ internal static partial class PowerShellFunctionAnalyzer
         {
             return ResolveParameterType(constructor.Groups[1].Value);
         }
+        var staticMethodCall = StaticMethodCallRegex().Match(expression);
+        if (staticMethodCall.Success)
+        {
+            var staticReceiver = ResolveParameterType(staticMethodCall.Groups[1].Value);
+            if (staticReceiver != TypeSymbol.Any && DotNetSymbolCatalog.TryGetMember(
+                staticReceiver,
+                staticMethodCall.Groups[2].Value,
+                out var staticMethod,
+                staticOnly: true))
+            {
+                return staticMethod.Type;
+            }
+        }
         if (MatchesCaptureExpressionRegex().IsMatch(expression)) return TypeSymbol.String;
         if (expression[0] is '\'' or '"') return TypeSymbol.String;
         if (expression.Equals("$true", StringComparison.OrdinalIgnoreCase) ||
             expression.Equals("$false", StringComparison.OrdinalIgnoreCase)) return TypeSymbol.Bool;
         if (long.TryParse(expression, out _)) return TypeSymbol.Int;
+
+        var projection = ForEachObjectMethodProjectionRegex().Match(expression);
+        if (projection.Success &&
+            variables.TryGetValue(projection.Groups[1].Value, out var projectionReceiver) &&
+            DotNetSymbolCatalog.TryGetMember(
+                projectionReceiver,
+                projection.Groups[2].Value,
+                out var projectedMember) &&
+            projectedMember.Type != TypeSymbol.Void)
+        {
+            return CreateArrayType(projectedMember.Type);
+        }
 
         var methodCall = VariableMethodCallRegex().Match(expression);
         if (methodCall.Success &&
@@ -391,6 +418,17 @@ internal static partial class PowerShellFunctionAnalyzer
         return variable.Success && variables.TryGetValue(variable.Groups[1].Value, out var variableType)
             ? variableType
             : TypeSymbol.Any;
+    }
+
+    private static TypeSymbol CreateArrayType(TypeSymbol elementType)
+    {
+        if (elementType == TypeSymbol.String) return TypeSymbol.StringArray;
+        if (elementType == TypeSymbol.FileInfo) return TypeSymbol.FileInfoArray;
+
+        return new TypeSymbol(
+            $"{elementType.Name}[]",
+            elementType.ClrType.MakeArrayType(),
+            ElementType: elementType);
     }
 
     private static void AddKnownMembers(
@@ -448,6 +486,41 @@ internal static partial class PowerShellFunctionAnalyzer
                     occurrences,
                     dotNetMember.DescriptionProvider);
             }
+        }
+
+        AddKnownStaticMembers(source, text, body, bodyOffset, occurrences);
+    }
+
+    private static void AddKnownStaticMembers(
+        SourceText source,
+        string text,
+        string body,
+        int bodyOffset,
+        List<SymbolOccurrence> occurrences)
+    {
+        foreach (Match call in StaticMethodCallRegex().Matches(body))
+        {
+            var receiver = ResolveParameterType(call.Groups[1].Value);
+            if (receiver == TypeSymbol.Any || !DotNetSymbolCatalog.TryGetMember(
+                receiver,
+                call.Groups[2].Value,
+                out var method,
+                staticOnly: true))
+            {
+                continue;
+            }
+
+            var member = call.Groups[2];
+            occurrences.Add(DocumentAnalyzer.CreateRichOccurrence(
+                $"::{member.Value}",
+                CreateUtf8Span(text, bodyOffset + member.Index - 2, member.Length + 2),
+                method.Type.Name,
+                method.Description,
+                method.Kind,
+                receiver.Name,
+                method.Signature,
+                source,
+                descriptionProvider: method.DescriptionProvider));
         }
     }
 
@@ -785,6 +858,12 @@ internal static partial class PowerShellFunctionAnalyzer
     [GeneratedRegex(@"(?i)^\$matches\s*\[[^\]\r\n]+\](?:\.Trim\([^\r\n)]*\))*", RegexOptions.None, 100)]
     private static partial Regex MatchesCaptureExpressionRegex();
 
+    [GeneratedRegex(@"(?i)^\[ordered\]\s*@\{", RegexOptions.None, 100)]
+    private static partial Regex OrderedHashtableLiteralRegex();
+
+    [GeneratedRegex(@"^@\{", RegexOptions.None, 100)]
+    private static partial Regex HashtableLiteralRegex();
+
     [GeneratedRegex(@"(?i)^@\(\s*Get-ChildItem\b[^\r\n]*\s-File(?:\s|\)|$)", RegexOptions.None, 100)]
     private static partial Regex GetChildItemFileArrayRegex();
 
@@ -794,11 +873,17 @@ internal static partial class PowerShellFunctionAnalyzer
     [GeneratedRegex(@"(?i)^\[((?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])+)\]\s*::\s*new\s*\(", RegexOptions.None, 100)]
     private static partial Regex StaticConstructorRegex();
 
+    [GeneratedRegex(@"(?i)\[((?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])+)\]\s*::\s*([\w]+)\s*\(", RegexOptions.None, 100)]
+    private static partial Regex StaticMethodCallRegex();
+
     [GeneratedRegex(@"(?i)^New-Object\s+(?:-TypeName\s+)?([^\s;|]+)", RegexOptions.None, 100)]
     private static partial Regex NewObjectRegex();
 
     [GeneratedRegex(@"(?i)^(\$[\w?]+)\.([\w]+)\s*\(", RegexOptions.None, 100)]
     private static partial Regex VariableMethodCallRegex();
+
+    [GeneratedRegex(@"(?i)\|\s*(?:ForEach-Object|%)\s*\{\s*(\$[\w?]+)\.([\w]+)\s*\([^{}]*\)\s*\}\s*$", RegexOptions.None, 100)]
+    private static partial Regex ForEachObjectMethodProjectionRegex();
 
     [GeneratedRegex(@"(?im)^\s*(\$[\w?]+)\s*=\s*([^\r\n;]+)", RegexOptions.None, 100)]
     private static partial Regex SimpleAssignmentRegex();

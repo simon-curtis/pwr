@@ -223,6 +223,64 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_ForEachObjectMethodProjection_InfersStringArray()
+    {
+        const string text = """
+            function Get-ColumnNames {
+                param([System.Data.Common.DbDataReader]$reader)
+                $cols = 0..($reader.FieldCount - 1) | ForEach-Object { $reader.GetName($_) }
+                return $cols
+            }
+            """;
+
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///columns.ps1", text);
+        var assignment = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$cols", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Column assignment hover was not produced.");
+        var returnedValue = analysis.GetHover(ToLspPosition(
+            source,
+            text.LastIndexOf("$cols", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Returned column hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(assignment.Value).Contains("$cols: string[]");
+        await Assert.That(returnedValue.Value).Contains("$cols: string[]");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": string[]");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_FunctionHashtableLiterals_InferCollectionTypes()
+    {
+        const string text = """
+            function New-Maps {
+                $plain = @{}
+                $ordered = [ordered]@{}
+                $plain
+                $ordered
+            }
+            """;
+
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///maps.ps1", text);
+        var plain = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$plain", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Hashtable hover was not produced.");
+        var ordered = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$ordered", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Ordered dictionary hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(plain.Value).Contains("$plain: hashtable");
+        await Assert.That(ordered.Value).Contains("$ordered: OrderedDictionary");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": hashtable");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": OrderedDictionary");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_IndexedHashtableAssignments_GrowOptionalStringShape()
     {
         const string text = """
@@ -482,6 +540,39 @@ public sealed class DocumentAnalyzerTests
             "Opens a database connection with the property settings specified by the ConnectionString.");
         await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": SqlConnection");
         await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": SqlCommand");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_StaticDotNetMethod_InfersReturnTypeAndMember()
+    {
+        const string text = """
+            function Get-StepDirectory {
+                param([hashtable]$Step)
+                $dir = [System.IO.Path]::GetDirectoryName($Step.Path)
+                return $dir
+            }
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///step.ps1", text);
+        var assignment = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$dir", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Directory assignment hover was not produced.");
+        var method = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("GetDirectoryName", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Static method hover was not produced.");
+        var returnedValue = analysis.GetHover(ToLspPosition(
+            source,
+            text.LastIndexOf("$dir", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Returned directory hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(assignment.Value).Contains("$dir: string");
+        await Assert.That(method.Value).Contains("string GetDirectoryName(");
+        await Assert.That(method.Value).Contains("Imported .NET method");
+        await Assert.That(returnedValue.Value).Contains("$dir: string");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": string");
     }
 
     [Test]

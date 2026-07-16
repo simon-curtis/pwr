@@ -27,6 +27,8 @@ internal static class DotNetSymbolCatalog
         ["int"] = typeof(int),
         ["long"] = typeof(long),
         ["object"] = typeof(object),
+        ["ordered"] = typeof(System.Collections.Specialized.OrderedDictionary),
+        ["ordereddictionary"] = typeof(System.Collections.Specialized.OrderedDictionary),
         ["sbyte"] = typeof(sbyte),
         ["short"] = typeof(short),
         ["single"] = typeof(float),
@@ -51,10 +53,11 @@ internal static class DotNetSymbolCatalog
     public static bool TryGetMember(
         TypeSymbol receiver,
         string memberName,
-        out DotNetMemberDefinition definition)
+        out DotNetMemberDefinition definition,
+        bool staticOnly = false)
     {
-        const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static |
-            BindingFlags.IgnoreCase;
+        var flags = BindingFlags.Public | BindingFlags.Static | BindingFlags.IgnoreCase;
+        if (!staticOnly) flags |= BindingFlags.Instance;
         var property = receiver.ClrType.GetProperty(memberName, flags);
         if (property is not null)
         {
@@ -71,6 +74,7 @@ internal static class DotNetSymbolCatalog
 
         var methods = receiver.ClrType.GetMethods(flags)
             .Where(method => method.Name.Equals(memberName, StringComparison.OrdinalIgnoreCase))
+            .Where(IsPowerShellInvocable)
             .OrderBy(method => GetInheritanceDistance(receiver.ClrType, method.DeclaringType))
             .ThenBy(method => method.GetParameters().Length)
             .ThenBy(method => method.ToString(), StringComparer.Ordinal)
@@ -95,6 +99,10 @@ internal static class DotNetSymbolCatalog
             () => DotNetDocumentationCatalog.GetDescription(method));
         return true;
     }
+
+    private static bool IsPowerShellInvocable(MethodInfo method) =>
+        !method.ReturnType.IsByRefLike &&
+        method.GetParameters().All(parameter => !parameter.ParameterType.IsByRefLike);
 
     private static int GetInheritanceDistance(Type receiver, Type? declaringType)
     {
@@ -225,6 +233,10 @@ internal static class DotNetSymbolCatalog
         if (type == typeof(long) || type == typeof(int)) return TypeSymbol.Int;
         if (type == typeof(void)) return TypeSymbol.Void;
         if (type == typeof(System.Collections.Hashtable)) return TypeSymbol.Hashtable;
+        if (type == typeof(System.Collections.Specialized.OrderedDictionary))
+        {
+            return TypeSymbol.OrderedDictionary;
+        }
 
         TypeSymbol? elementType = null;
         if (type.IsArray)
