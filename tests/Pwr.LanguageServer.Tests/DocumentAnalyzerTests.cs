@@ -176,6 +176,53 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_GetChildItemFileArray_InfersFileInfoArray()
+    {
+        const string text = """
+            $files = @(Get-ChildItem -LiteralPath $FtpRoot -File -Recurse -Force -ErrorAction SilentlyContinue)
+            $files
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///files.ps1", text);
+        var assignment = analysis.GetHover(new LspPosition(0, 2)) ??
+            throw new InvalidOperationException("File array assignment hover was not produced.");
+        var read = analysis.GetHover(new LspPosition(1, 2)) ??
+            throw new InvalidOperationException("File array read hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(assignment.Value).Contains("$files: FileInfo[]");
+        await Assert.That(read.Value).Contains("$files: FileInfo[]");
+        await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": FileInfo[]");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_FunctionFileArray_ForeachInfersFileInfo()
+    {
+        const string text = """
+            function Read-Files {
+                param([string]$FtpRoot)
+                $files = @(Get-ChildItem -LiteralPath $FtpRoot -File -Recurse -Force)
+                foreach ($file in $files) {
+                    $file.Name
+                }
+            }
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///read-files.ps1", text);
+        var loopVariable = analysis.GetHover(new LspPosition(3, 15)) ??
+            throw new InvalidOperationException("File loop variable hover was not produced.");
+        var nameProperty = analysis.GetHover(new LspPosition(4, 16)) ??
+            throw new InvalidOperationException("File name property hover was not produced.");
+        var loopHint = analysis.InlayHints.Single(hint => hint.Position == new LspPosition(3, 18));
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(loopVariable.Value).Contains("$file: FileInfo");
+        await Assert.That(loopHint.Label).IsEqualTo(": FileInfo");
+        await Assert.That(nameProperty.Value).Contains("FileInfo.Name { get; }");
+        await Assert.That(nameProperty.Value).Contains("Returns: `string`");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_IndexedMatchesAfterMatch_IsCapturedString()
     {
         const string text = """

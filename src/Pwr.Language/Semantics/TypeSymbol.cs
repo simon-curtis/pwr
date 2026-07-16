@@ -13,6 +13,9 @@ public sealed record TypeSymbol(
     public static TypeSymbol Int { get; } = new("int", typeof(long));
     public static TypeSymbol String { get; } = new("string", typeof(string));
     public static TypeSymbol StringArray { get; } = new("string[]", typeof(string[]), ElementType: String);
+    public static TypeSymbol FileInfo { get; } = new("FileInfo", typeof(FileInfo));
+    public static TypeSymbol FileInfoArray { get; } = new("FileInfo[]", typeof(FileInfo[]), ElementType: FileInfo);
+    public static TypeSymbol DirectoryInfo { get; } = new("DirectoryInfo", typeof(DirectoryInfo));
     public static TypeSymbol Null { get; } = new("null", typeof(object));
     public static TypeSymbol Void { get; } = new("void", typeof(void));
     public static TypeSymbol Hashtable { get; } = new("hashtable", typeof(System.Collections.Hashtable));
@@ -25,6 +28,9 @@ public sealed record TypeSymbol(
         "int" or "int64" or "long" => Int,
         "string" => String,
         "string[]" => StringArray,
+        "fileinfo" => FileInfo,
+        "fileinfo[]" => FileInfoArray,
+        "directoryinfo" => DirectoryInfo,
         "void" => Void,
         "hashtable" => Hashtable,
         _ => null,

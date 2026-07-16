@@ -102,6 +102,8 @@ Foreach loop variables inherit known collection element types and show an
 inline hint after the declaration, such as `$raw : string` for `[string[]]$Lines`.
 Go to Definition navigates user-defined function calls, named arguments,
 parameters, foreach variables, and function-local reads within the document.
+`Get-ChildItem -File` infers `FileInfo` output, while `@(...)` promotes it to
+`FileInfo[]`; function-local foreach variables then inherit `FileInfo`.
 
 Built-in command hover uses a generated baseline catalog containing cmdlets,
 functions, and aliases from PowerShell's shipped modules. The catalog records

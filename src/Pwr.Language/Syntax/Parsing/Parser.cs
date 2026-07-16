@@ -434,7 +434,7 @@ internal sealed class Parser : IDisposable
 
     private ExpressionSyntax ParseCommandArgument()
     {
-        if (Current.Kind == SyntaxKind.IdentifierToken)
+        if (Current.Kind is SyntaxKind.IdentifierToken or SyntaxKind.ParameterToken)
         {
             return new NameExpressionSyntax(NextToken());
         }
@@ -606,7 +606,7 @@ internal sealed class Parser : IDisposable
     }
 
     private static bool CanStartCommandArgument(SyntaxKind kind) => kind is
-        SyntaxKind.IdentifierToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
+        SyntaxKind.IdentifierToken or SyntaxKind.ParameterToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
         SyntaxKind.NumberToken or SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or
         SyntaxKind.NullKeyword or SyntaxKind.OpenParenthesisToken or SyntaxKind.AtParenthesisToken or
         SyntaxKind.AtBraceToken;

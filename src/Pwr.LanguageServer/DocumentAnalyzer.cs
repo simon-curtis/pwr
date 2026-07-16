@@ -324,10 +324,20 @@ public static class DocumentAnalyzer
             _ = InferExpression(argument, variables, occurrences, source);
         }
 
+        if (expression.Command.Text.Equals("Get-ChildItem", StringComparison.OrdinalIgnoreCase))
+        {
+            if (HasCommandParameter(expression, "File")) return TypeSymbol.FileInfo;
+            if (HasCommandParameter(expression, "Directory")) return TypeSymbol.DirectoryInfo;
+        }
+
         return BuiltInCommandCatalog.TryGet(expression.Command.Text, out var command)
             ? command.InferenceType
             : TypeSymbol.Any;
     }
+
+    private static bool HasCommandParameter(CommandExpressionSyntax expression, string name) =>
+        expression.Arguments.OfType<NameExpressionSyntax>().Any(argument =>
+            argument.Identifier.Text.Equals($"-{name}", StringComparison.OrdinalIgnoreCase));
 
     private static TypeSymbol InferMemberAccess(
         MemberAccessExpressionSyntax expression,

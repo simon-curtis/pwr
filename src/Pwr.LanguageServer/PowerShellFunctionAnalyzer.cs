@@ -79,6 +79,9 @@ internal static partial class PowerShellFunctionAnalyzer
             }
         }
 
+
+        InferFunctionAssignments(body, variables);
+
         foreach (Match loop in ForeachVariableRegex().Matches(body))
         {
             var loopVariable = loop.Groups[1];
@@ -142,6 +145,23 @@ internal static partial class PowerShellFunctionAnalyzer
             parameters,
             functionDeclarationSpan,
             occurrences);
+    }
+
+    private static void InferFunctionAssignments(
+        string body,
+        Dictionary<string, TypeSymbol> variables)
+    {
+        foreach (Match assignment in SimpleAssignmentRegex().Matches(body))
+        {
+            var name = assignment.Groups[1].Value;
+            if (variables.ContainsKey(name)) continue;
+
+            var type = InferAssignedExpression(assignment.Groups[2].Value.Trim(), variables);
+            if (type != TypeSymbol.Any)
+            {
+                variables[name] = type;
+            }
+        }
     }
 
     private static TypeSymbol ResolveParameterType(string typeName)
@@ -292,6 +312,11 @@ internal static partial class PowerShellFunctionAnalyzer
         IReadOnlyDictionary<string, TypeSymbol> variables)
     {
         if (expression.Length == 0) return TypeSymbol.Any;
+        if (GetChildItemFileArrayRegex().IsMatch(expression)) return TypeSymbol.FileInfoArray;
+        if (GetChildItemDirectoryArrayRegex().IsMatch(expression))
+        {
+            return new TypeSymbol("DirectoryInfo[]", typeof(DirectoryInfo[]), ElementType: TypeSymbol.DirectoryInfo);
+        }
         if (MatchesCaptureExpressionRegex().IsMatch(expression)) return TypeSymbol.String;
         if (expression[0] is '\'' or '"') return TypeSymbol.String;
         if (expression.Equals("$true", StringComparison.OrdinalIgnoreCase) ||
@@ -327,6 +352,21 @@ internal static partial class PowerShellFunctionAnalyzer
             {
                 AddMemberOccurrence(".Replace", "string", "Returns a string with matching text replaced.", "Method",
                     "string", "string Replace(string oldValue, string newValue)", member.Groups[2], bodyOffset, text, source, occurrences);
+            }
+            else if (BuiltInMemberCatalog.TryGet(receiver.Name, name, out var definition))
+            {
+                AddMemberOccurrence(
+                    $".{name}",
+                    definition.DisplayType,
+                    definition.Description,
+                    "Property",
+                    receiver.Name,
+                    definition.Signature,
+                    member.Groups[2],
+                    bodyOffset,
+                    text,
+                    source,
+                    occurrences);
             }
         }
     }
@@ -418,6 +458,13 @@ internal static partial class PowerShellFunctionAnalyzer
         if (statement[0] == '$')
         {
             if (LooksLikeAssignment(statement)) return null;
+            var member = VariableMemberRegex().Match(statement);
+            if (member.Success && variables.TryGetValue(member.Groups[1].Value, out var receiver) &&
+                BuiltInMemberCatalog.TryGet(receiver.Name, member.Groups[2].Value, out var memberDefinition))
+            {
+                return memberDefinition.InferenceType;
+            }
+
             var variable = ReturnVariableRegex().Match(statement);
             return variable.Success && variables.TryGetValue(variable.Groups[1].Value, out var type)
                 ? type
@@ -603,6 +650,15 @@ internal static partial class PowerShellFunctionAnalyzer
 
     [GeneratedRegex(@"(?i)^\$matches\s*\[[^\]\r\n]+\](?:\.Trim\([^\r\n)]*\))*", RegexOptions.None, 100)]
     private static partial Regex MatchesCaptureExpressionRegex();
+
+    [GeneratedRegex(@"(?i)^@\(\s*Get-ChildItem\b[^\r\n]*\s-File(?:\s|\)|$)", RegexOptions.None, 100)]
+    private static partial Regex GetChildItemFileArrayRegex();
+
+    [GeneratedRegex(@"(?i)^@\(\s*Get-ChildItem\b[^\r\n]*\s-Directory(?:\s|\)|$)", RegexOptions.None, 100)]
+    private static partial Regex GetChildItemDirectoryArrayRegex();
+
+    [GeneratedRegex(@"(?im)^\s*(\$[\w?]+)\s*=\s*([^\r\n;]+)", RegexOptions.None, 100)]
+    private static partial Regex SimpleAssignmentRegex();
 
     [GeneratedRegex(@"(?im)\breturn(?:[ \t]+([^\r\n;}]+))?", RegexOptions.None, 100)]
     private static partial Regex ReturnStatementRegex();
