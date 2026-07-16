@@ -122,6 +122,9 @@ Script and function bodies share one scope-analysis pass. Assignments inside
 `if`, `while`, `try`, and similar control-flow blocks therefore use the same
 constructor, collection, variable, and member inference without separate
 top-level implementations.
+Script-level `[CmdletBinding()] param(...)` declarations seed that same scope;
+typed parameters, including `[switch]`, provide hover and Go to Definition.
+Parentheses inside parameter comments do not truncate parameter discovery.
 Within functions, `@{}` infers `hashtable`, while `[ordered]@{}` infers the
 runtime `OrderedDictionary` type and retains its imported .NET members.
 Runtime `.NET` metadata supplies types and members for static constructors,
@@ -134,6 +137,9 @@ subsequent method calls to propagate their reflected return types.
 Static .NET calls receive the same treatment, so assignments such as
 `[System.IO.Path]::GetDirectoryName($Step.Path)` infer `string` and provide
 method hover from runtime metadata.
+Nested member chains resolve each receiver from left to right. For example,
+`$sw.Elapsed.TotalSeconds` imports `Stopwatch.Elapsed` as `TimeSpan`, then
+imports `TimeSpan.TotalSeconds` as `double` for hover and expression inference.
 `ForEach-Object` method projections also propagate imported return types and
 promote them to arrays; for example, projecting `DbDataReader.GetName()` over a
 range infers `string[]`.

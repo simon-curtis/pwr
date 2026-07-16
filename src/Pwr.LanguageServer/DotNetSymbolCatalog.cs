@@ -231,6 +231,7 @@ internal static class DotNetSymbolCatalog
         if (type == typeof(string)) return TypeSymbol.String;
         if (type == typeof(bool)) return TypeSymbol.Bool;
         if (type == typeof(long) || type == typeof(int)) return TypeSymbol.Int;
+        if (type == typeof(double)) return TypeSymbol.Double;
         if (type == typeof(void)) return TypeSymbol.Void;
         if (type == typeof(System.Collections.Hashtable)) return TypeSymbol.Hashtable;
         if (type == typeof(System.Collections.Specialized.OrderedDictionary))

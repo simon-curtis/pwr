@@ -576,6 +576,43 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_NestedDotNetProperties_ResolveEveryReceiver()
+    {
+        const string text = """
+            function Measure-Work {
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $sw.Stop()
+                $seconds = $sw.Elapsed.TotalSeconds
+                return $seconds
+            }
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///measure.ps1", text);
+        var elapsed = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf(".Elapsed", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Elapsed property hover was not produced.");
+        var totalSeconds = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf(".TotalSeconds", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("TotalSeconds property hover was not produced.");
+        var seconds = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$seconds =", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Seconds variable hover was not produced.");
+        var function = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("Measure-Work", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Function hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(elapsed.Value).Contains("Elapsed: TimeSpan");
+        await Assert.That(totalSeconds.Value).Contains("TotalSeconds: double");
+        await Assert.That(seconds.Value).Contains("$seconds: double");
+        await Assert.That(function.Value).Contains("function Measure-Work(): double");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_HashtableParameter_InfersPossiblePropertiesThroughCallChain()
     {
         const string text = """
@@ -709,6 +746,46 @@ public sealed class DocumentAnalyzerTests
         await Assert.That(append.Value).Contains("StringBuilder Append(");
         await Assert.That(value.Value).Contains("$value: string");
         await Assert.That(trim.Value).Contains("string Trim(");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_CmdletBindingScriptParameters_SeedScriptScope()
+    {
+        const string text = """
+            [CmdletBinding()]
+            param(
+                [string]$Server,              # defaults to configuration (primary)
+                [switch]$SkipRestore,
+                [switch]$AuditOnly,           # only audit steps (4-10): no restore
+                [switch]$ContinueOnError,
+                [switch]$ListOnly
+            )
+
+            if ($ListOnly) { $Server.Trim() }
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///bound-script.ps1", text);
+        var server = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$Server", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Server parameter hover was not produced.");
+        var auditOnly = analysis.GetHover(ToLspPosition(
+            source,
+            text.IndexOf("$AuditOnly", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("AuditOnly parameter hover was not produced.");
+        var listOnlyReadOffset = text.LastIndexOf("$ListOnly", StringComparison.Ordinal);
+        var listOnly = analysis.GetHover(ToLspPosition(source, listOnlyReadOffset + 2)) ??
+            throw new InvalidOperationException("ListOnly read hover was not produced.");
+        var definition = analysis.GetDefinition(
+            ToLspPosition(source, listOnlyReadOffset + 2),
+            "file:///bound-script.ps1") ??
+            throw new InvalidOperationException("ListOnly definition was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(server.Value).Contains("$Server: string");
+        await Assert.That(auditOnly.Value).Contains("$AuditOnly: switch");
+        await Assert.That(listOnly.Value).Contains("$ListOnly: switch");
+        await Assert.That(definition.Range.Start).IsEqualTo(new LspPosition(6, 12));
     }
 
     [Test]

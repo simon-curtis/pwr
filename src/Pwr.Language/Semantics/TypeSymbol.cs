@@ -11,7 +11,9 @@ public sealed record TypeSymbol(
     public static TypeSymbol Any { get; } = new("any", typeof(object));
     public static TypeSymbol Bool { get; } = new("bool", typeof(bool));
     public static TypeSymbol Int { get; } = new("int", typeof(long));
+    public static TypeSymbol Double { get; } = new("double", typeof(double));
     public static TypeSymbol String { get; } = new("string", typeof(string));
+    public static TypeSymbol Switch { get; } = new("switch", typeof(bool));
     public static TypeSymbol StringArray { get; } = new("string[]", typeof(string[]), ElementType: String);
     public static TypeSymbol FileInfo { get; } = new("FileInfo", typeof(FileInfo));
     public static TypeSymbol FileInfoArray { get; } = new("FileInfo[]", typeof(FileInfo[]), ElementType: FileInfo);
@@ -29,7 +31,9 @@ public sealed record TypeSymbol(
         "any" or "object" => Any,
         "bool" or "boolean" => Bool,
         "int" or "int64" or "long" => Int,
+        "double" => Double,
         "string" => String,
+        "switch" or "switchparameter" => Switch,
         "string[]" => StringArray,
         "fileinfo" => FileInfo,
         "fileinfo[]" => FileInfoArray,
