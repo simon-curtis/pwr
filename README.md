@@ -85,7 +85,16 @@ coordinates required by LSP.
 
 Variable hover and inlay hints use flow-sensitive inference across the parsed
 top-level executable slice. A reassignment can therefore change a variable's
-type for that occurrence and subsequent reads.
+type for that occurrence and subsequent reads. User-defined PowerShell
+functions also show an inferred return-type inlay hint after the function name.
+Functions with no success-stream output are shown as returning `void`; output
+whose type cannot be established remains `any` and does not add a noisy hint.
+Hovering a named argument at a user-defined function call shows the declared
+parameter type and its `.PARAMETER` comment-based help description, when one is
+available. Named arguments on nested built-in commands also use the generated
+command catalog for parameter type hover, including switches.
+After a regular-expression match operator, indexed `$Matches` captures are
+shown as strings across the complete expression, such as `$Matches[1]`.
 
 Built-in command hover uses a generated baseline catalog containing cmdlets,
 functions, and aliases from PowerShell's shipped modules. The catalog records

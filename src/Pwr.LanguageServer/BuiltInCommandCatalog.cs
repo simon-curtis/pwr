@@ -118,7 +118,10 @@ internal static class BuiltInCommandCatalog
 
         foreach (var command in Overrides)
         {
-            commands[command.Name] = command;
+            commands[command.Name] = commands.TryGetValue(command.Name, out var baseline) &&
+                command.Syntax.Equals(command.Name, StringComparison.OrdinalIgnoreCase)
+                    ? command with { Syntax = baseline.Synopsis }
+                    : command;
         }
 
         foreach (var alias in CreateAliases())

@@ -44,6 +44,112 @@ public sealed class DocumentAnalyzerTests
         await Assert.That(replace.Value).Contains("string Replace(string oldValue, string newValue)");
         await Assert.That(returnedText.Value).Contains("$Text: string");
         await Assert.That(call.Value).Contains("Returns: `string`");
+        var returnTypeHint = await Assert.That(analysis.InlayHints).HasSingleItem();
+        await Assert.That(returnTypeHint.Label).IsEqualTo(": string");
+        await Assert.That(returnTypeHint.Position).IsEqualTo(new LspPosition(0, 20));
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_FunctionWithoutSuccessOutput_InfersVoidReturnType()
+    {
+        const string text = """
+            function Read-SqlcmdBatches {
+                param([string[]]$Lines, [hashtable]$Vars, [System.Text.StringBuilder]$Sb, [System.Collections.Generic.List[string]]$Batches)
+                $inBlock = $false
+                foreach ($raw in $Lines) {
+                    $line = Expand-Vars -Text $raw -Vars $Vars
+                    if (-not $inBlock) {
+                        if (Test-Path -LiteralPath $line) {
+                            Read-SqlcmdBatches -Lines (Get-Content -LiteralPath $line) -Vars $Vars -Sb $Sb -Batches $Batches
+                        }
+                        else { Write-Warning "include not found: $line" }
+                        [void]$Batches.Add($Sb.ToString()); [void]$Sb.Clear()
+                    }
+                    [void]$Sb.AppendLine($line)
+                    $inBlock = Update-BlockState -Line $line -InBlock $inBlock
+                }
+            }
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///sqlcmd.ps1", text);
+        var function = analysis.GetHover(new LspPosition(0, 12)) ??
+            throw new InvalidOperationException("Function hover was not produced.");
+        var returnTypeHint = await Assert.That(analysis.InlayHints).HasSingleItem();
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(function.Value).Contains("function Read-SqlcmdBatches(");
+        await Assert.That(function.Value).Contains("): void");
+        await Assert.That(returnTypeHint.Label).IsEqualTo(": void");
+        await Assert.That(returnTypeHint.Position).IsEqualTo(new LspPosition(0, 27));
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_FunctionWithUnknownSuccessOutput_KeepsAnyReturnType()
+    {
+        const string text = "function Invoke-Work { Get-CustomResult }";
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///work.ps1", text);
+        var function = analysis.GetHover(new LspPosition(0, 12)) ??
+            throw new InvalidOperationException("Function hover was not produced.");
+
+        await Assert.That(function.Value).Contains("function Invoke-Work(): any");
+        await Assert.That(analysis.InlayHints).IsEmpty();
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_FunctionNamedArgument_ShowsParameterTypeAndHelp()
+    {
+        const string text = """
+            <#
+            .PARAMETER Lines
+            SQL source lines to split into batches.
+            #>
+            function Read-SqlcmdBatches {
+                param([string[]]$Lines)
+            }
+            Read-SqlcmdBatches -Lines (Get-Content -LiteralPath $inc)
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///sqlcmd.ps1", text);
+        var parameter = analysis.GetHover(new LspPosition(7, 21)) ??
+            throw new InvalidOperationException("Named function parameter hover was not produced.");
+        var literalPath = analysis.GetHover(new LspPosition(7, 42)) ??
+            throw new InvalidOperationException("Nested built-in parameter hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(parameter.Value).Contains("-Lines <string[]>");
+        await Assert.That(parameter.Value).Contains("**Parameter**");
+        await Assert.That(parameter.Value).Contains("Type: `string[]`");
+        await Assert.That(parameter.Value).Contains("SQL source lines to split into batches.");
+        await Assert.That(parameter.Range).IsEqualTo(
+            new LspRange(new LspPosition(7, 19), new LspPosition(7, 25)));
+        await Assert.That(literalPath.Value).Contains("-LiteralPath <string[]>");
+        await Assert.That(literalPath.Value).Contains("**Parameter**");
+        await Assert.That(literalPath.Value).Contains("Type: `string[]`");
+        await Assert.That(literalPath.Value).Contains("Wildcard characters are not interpreted.");
+        await Assert.That(literalPath.Range).IsEqualTo(
+            new LspRange(new LspPosition(7, 39), new LspPosition(7, 51)));
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_IndexedMatchesAfterMatch_IsCapturedString()
+    {
+        const string text = """
+            $trim = 'value'
+            if ($trim -match '^(value)$') {
+                $matches[1]
+            }
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///matches.ps1", text);
+        var capture = analysis.GetHover(new LspPosition(2, 10)) ??
+            throw new InvalidOperationException("Regex capture hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(capture.Value).Contains("$matches[1]: string");
+        await Assert.That(capture.Value).Contains("Text captured by the most recent successful regular-expression match.");
+        await Assert.That(capture.Range).IsEqualTo(
+            new LspRange(new LspPosition(2, 4), new LspPosition(2, 15)));
     }
 
     [Test]

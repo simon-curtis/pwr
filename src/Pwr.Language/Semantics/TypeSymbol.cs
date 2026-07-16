@@ -12,7 +12,9 @@ public sealed record TypeSymbol(
     public static TypeSymbol Bool { get; } = new("bool", typeof(bool));
     public static TypeSymbol Int { get; } = new("int", typeof(long));
     public static TypeSymbol String { get; } = new("string", typeof(string));
+    public static TypeSymbol StringArray { get; } = new("string[]", typeof(string[]), ElementType: String);
     public static TypeSymbol Null { get; } = new("null", typeof(object));
+    public static TypeSymbol Void { get; } = new("void", typeof(void));
     public static TypeSymbol Hashtable { get; } = new("hashtable", typeof(System.Collections.Hashtable));
     internal static TypeSymbol Error { get; } = new("<error>", typeof(object));
 
@@ -22,6 +24,8 @@ public sealed record TypeSymbol(
         "bool" or "boolean" => Bool,
         "int" or "int64" or "long" => Int,
         "string" => String,
+        "string[]" => StringArray,
+        "void" => Void,
         "hashtable" => Hashtable,
         _ => null,
     };

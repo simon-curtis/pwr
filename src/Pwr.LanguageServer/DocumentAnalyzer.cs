@@ -34,10 +34,16 @@ public sealed class DocumentAnalysis(
             {
                 if (occurrence.Kind is not null)
                 {
+                    var typeLabel = occurrence.Kind.Equals("Parameter", StringComparison.Ordinal)
+                        ? "Type"
+                        : "Returns";
+                    var description = string.IsNullOrWhiteSpace(occurrence.Description)
+                        ? string.Empty
+                        : $"\n\n{occurrence.Description}";
                     return new LspHover(
                         $"```powershell\n{occurrence.Signature}\n```\n\n" +
                         $"**{occurrence.Kind}** · `{occurrence.Module}`\n\n" +
-                        $"Returns: `{occurrence.TypeName}`\n\n{occurrence.Description}",
+                        $"{typeLabel}: `{occurrence.TypeName}`{description}",
                         occurrence.Range);
                 }
 
@@ -116,7 +122,7 @@ public static class DocumentAnalyzer
 
         AddAutomaticVariableOccurrences(source, occurrences);
         AddBuiltInCommandOccurrences(source, occurrences);
-        PowerShellFunctionAnalyzer.AddOccurrences(source, occurrences);
+        PowerShellFunctionAnalyzer.AddOccurrences(source, occurrences, hints);
 
         return new DocumentAnalysis(diagnostics, occurrences, hints);
     }
@@ -425,7 +431,7 @@ public static class DocumentAnalyzer
         string name,
         TextSpan span,
         string typeName,
-        string description,
+        string? description,
         string kind,
         string module,
         string signature,
@@ -461,6 +467,7 @@ public static class DocumentAnalyzer
         var inDoubleQuotedString = false;
         var inLineComment = false;
         var inBlockComment = false;
+        var matchesAvailable = false;
 
         for (var position = 0; position < text.Length; position++)
         {
@@ -515,6 +522,13 @@ public static class DocumentAnalyzer
                 continue;
             }
 
+            if (!inDoubleQuotedString && current == (byte)'-' && IsMatchOperator(text, position, out var operatorLength))
+            {
+                matchesAvailable = true;
+                position += operatorLength - 1;
+                continue;
+            }
+
             if (!inDoubleQuotedString && current == (byte)'<' && next == (byte)'#')
             {
                 inBlockComment = true;
@@ -545,7 +559,18 @@ public static class DocumentAnalyzer
                 continue;
             }
 
-            var start = source.GetLspPosition(span.Start);
+            var occurrenceSpan = span;
+            var occurrenceType = definition.DisplayType;
+            var occurrenceDescription = definition.Description;
+            if (matchesAvailable && name.Equals("$Matches", StringComparison.OrdinalIgnoreCase) &&
+                TryScanMatchesIndex(text, span, out var indexedSpan))
+            {
+                occurrenceSpan = indexedSpan;
+                occurrenceType = TypeSymbol.String.Name;
+                occurrenceDescription = "Text captured by the most recent successful regular-expression match.";
+            }
+
+            var start = source.GetLspPosition(occurrenceSpan.Start);
             var startPosition = new LspPosition(start.Line, start.Column);
             while (parsedOccurrenceIndex < parsedOccurrences.Length &&
                 ComparePositions(parsedOccurrences[parsedOccurrenceIndex].Range.Start, startPosition) <= 0)
@@ -558,17 +583,92 @@ public static class DocumentAnalyzer
             {
                 latestOccurrences.TryGetValue(name, out var priorOccurrence);
                 var occurrence = CreateOccurrence(
-                    source.GetText(span),
-                    span,
-                    priorOccurrence?.TypeName ?? definition.DisplayType,
-                    priorOccurrence is null ? definition.Description : priorOccurrence.Description,
+                    source.GetText(occurrenceSpan),
+                    occurrenceSpan,
+                    occurrenceType == definition.DisplayType && priorOccurrence is not null
+                        ? priorOccurrence.TypeName
+                        : occurrenceType,
+                    occurrenceType == definition.DisplayType && priorOccurrence is not null
+                        ? priorOccurrence.Description
+                        : occurrenceDescription,
                     source);
                 occurrences.Add(occurrence);
                 latestOccurrences[name] = occurrence;
             }
 
-            position = span.End - 1;
+            position = occurrenceSpan.End - 1;
         }
+    }
+
+    private static bool IsMatchOperator(ReadOnlySpan<byte> text, int start, out int length)
+    {
+        foreach (var candidate in MatchOperators)
+        {
+            if (start + candidate.Length > text.Length) continue;
+
+            var matches = true;
+            for (var index = 0; index < candidate.Length; index++)
+            {
+                var value = text[start + index];
+                var expected = (byte)candidate[index];
+                if (value is >= (byte)'A' and <= (byte)'Z') value += (byte)('a' - 'A');
+                if (value != expected)
+                {
+                    matches = false;
+                    break;
+                }
+            }
+
+            var end = start + candidate.Length;
+            if (matches && (end == text.Length || !IsParameterNamePart(text[end])))
+            {
+                length = candidate.Length;
+                return true;
+            }
+        }
+
+        length = 0;
+        return false;
+    }
+
+    private static readonly string[] MatchOperators =
+    [
+        "-match", "-cmatch", "-imatch", "-notmatch", "-cnotmatch", "-inotmatch",
+    ];
+
+    private static bool TryScanMatchesIndex(
+        ReadOnlySpan<byte> text,
+        TextSpan variableSpan,
+        out TextSpan indexedSpan)
+    {
+        var position = variableSpan.End;
+        if (position >= text.Length || text[position] != (byte)'[')
+        {
+            indexedSpan = default;
+            return false;
+        }
+
+        var quote = (byte)0;
+        for (position++; position < text.Length; position++)
+        {
+            var current = text[position];
+            if (quote != 0)
+            {
+                if (current == quote) quote = 0;
+                continue;
+            }
+
+            if (current is (byte)'\'' or (byte)'"') quote = current;
+            else if (current == (byte)']')
+            {
+                indexedSpan = TextSpan.FromBounds(variableSpan.Start, position + 1);
+                return true;
+            }
+            else if (current is (byte)'\r' or (byte)'\n') break;
+        }
+
+        indexedSpan = default;
+        return false;
     }
 
     private static TextSpan ScanVariable(ReadOnlySpan<byte> text, int start)
@@ -762,6 +862,7 @@ public static class DocumentAnalyzer
             if (expectsCommand && BuiltInCommandCatalog.TryGet(unqualifiedName, out var command))
             {
                 occurrences.Add(CreateCommandOccurrence(token, span, command, source));
+                AddBuiltInCommandParameterOccurrences(source, text, span.End, command, occurrences);
             }
 
             expectsCommand = string.Equals(token, "return", StringComparison.OrdinalIgnoreCase) ||
@@ -788,6 +889,167 @@ public static class DocumentAnalyzer
             command.Module,
             command.Syntax);
     }
+
+    private static void AddBuiltInCommandParameterOccurrences(
+        SourceText source,
+        ReadOnlySpan<byte> text,
+        int start,
+        BuiltInCommandDefinition command,
+        List<SymbolOccurrence> occurrences)
+    {
+        var end = FindCommandEnd(text, start);
+        var inSingleQuotedString = false;
+        var inDoubleQuotedString = false;
+        for (var position = start; position < end; position++)
+        {
+            var current = text[position];
+            if (current == (byte)'`' && !inSingleQuotedString)
+            {
+                position++;
+                continue;
+            }
+
+            if (!inDoubleQuotedString && current == (byte)'\'')
+            {
+                inSingleQuotedString = !inSingleQuotedString;
+                continue;
+            }
+
+            if (!inSingleQuotedString && current == (byte)'"')
+            {
+                inDoubleQuotedString = !inDoubleQuotedString;
+                continue;
+            }
+
+            if (inSingleQuotedString || inDoubleQuotedString || current != (byte)'-') continue;
+
+            var parameterEnd = position + 1;
+            while (parameterEnd < end && IsParameterNamePart(text[parameterEnd])) parameterEnd++;
+            if (parameterEnd == position + 1) continue;
+
+            var parameterSpan = TextSpan.FromBounds(position, parameterEnd);
+            var parameterName = source.GetText(TextSpan.FromBounds(position + 1, parameterEnd));
+            if (TryGetBuiltInParameter(command, parameterName, out var parameterType))
+            {
+                occurrences.Add(CreateRichOccurrence(
+                    $"-{parameterName}",
+                    parameterSpan,
+                    parameterType,
+                    GetBuiltInParameterDescription(parameterName),
+                    "Parameter",
+                    command.Name,
+                    parameterType == "switch" ? $"-{parameterName}" : $"-{parameterName} <{parameterType}>",
+                    source));
+            }
+
+            position = parameterEnd - 1;
+        }
+    }
+
+    private static int FindCommandEnd(ReadOnlySpan<byte> text, int start)
+    {
+        var parenthesisDepth = 0;
+        var inSingleQuotedString = false;
+        var inDoubleQuotedString = false;
+        for (var position = start; position < text.Length; position++)
+        {
+            var current = text[position];
+            if (current == (byte)'`' && !inSingleQuotedString)
+            {
+                position++;
+                continue;
+            }
+
+            if (!inDoubleQuotedString && current == (byte)'\'')
+            {
+                inSingleQuotedString = !inSingleQuotedString;
+                continue;
+            }
+
+            if (!inSingleQuotedString && current == (byte)'"')
+            {
+                inDoubleQuotedString = !inDoubleQuotedString;
+                continue;
+            }
+
+            if (inSingleQuotedString || inDoubleQuotedString) continue;
+            if (current == (byte)'(') parenthesisDepth++;
+            else if (current == (byte)')' && parenthesisDepth == 0) return position;
+            else if (current == (byte)')') parenthesisDepth--;
+            else if (parenthesisDepth == 0 && current is (byte)'\r' or (byte)'\n' or (byte)';' or (byte)'|' or (byte)'}')
+            {
+                return position;
+            }
+        }
+
+        return text.Length;
+    }
+
+    private static bool TryGetBuiltInParameter(
+        BuiltInCommandDefinition command,
+        string parameterName,
+        out string parameterType) =>
+        TryGetBuiltInParameter(command.Syntax, parameterName, out parameterType) ||
+        TryGetBuiltInParameter(command.Synopsis, parameterName, out parameterType);
+
+    private static bool TryGetBuiltInParameter(
+        string helpText,
+        string parameterName,
+        out string parameterType)
+    {
+        var token = $"-{parameterName}";
+        var searchStart = 0;
+        while (helpText.IndexOf(token, searchStart, StringComparison.OrdinalIgnoreCase) is var index && index >= 0)
+        {
+            var tokenEnd = index + token.Length;
+            if ((index == 0 || !IsParameterNamePart(helpText[index - 1])) &&
+                (tokenEnd == helpText.Length || !IsParameterNamePart(helpText[tokenEnd])))
+            {
+                var typeStart = tokenEnd;
+                while (typeStart < helpText.Length &&
+                    (char.IsWhiteSpace(helpText[typeStart]) || helpText[typeStart] == ']')) typeStart++;
+                if (typeStart < helpText.Length && helpText[typeStart] == '<')
+                {
+                    var typeEnd = helpText.IndexOf('>', typeStart + 1);
+                    if (typeEnd > typeStart + 1)
+                    {
+                        parameterType = NormalizeBuiltInParameterType(helpText[(typeStart + 1)..typeEnd]);
+                        return true;
+                    }
+                }
+
+                parameterType = "switch";
+                return true;
+            }
+
+            searchStart = tokenEnd;
+        }
+
+        parameterType = string.Empty;
+        return false;
+    }
+
+    private static string NormalizeBuiltInParameterType(string typeName) => typeName switch
+    {
+        "String" => "string",
+        "String[]" => "string[]",
+        "Boolean" => "bool",
+        "Int16" or "Int32" => "int",
+        "Int64" => "long",
+        _ => typeName,
+    };
+
+    private static string? GetBuiltInParameterDescription(string parameterName) =>
+        parameterName.Equals("LiteralPath", StringComparison.OrdinalIgnoreCase)
+            ? "Specifies a path exactly as written. Wildcard characters are not interpreted."
+            : null;
+
+    private static bool IsParameterNamePart(byte value) =>
+        value is (byte)'_' or (byte)'?' or (byte)'-' or >= (byte)'a' and <= (byte)'z' or
+        >= (byte)'A' and <= (byte)'Z' or >= (byte)'0' and <= (byte)'9';
+
+    private static bool IsParameterNamePart(char value) =>
+        value is '_' or '?' or '-' || char.IsLetterOrDigit(value);
 
     private static bool IsCommandNameStart(byte value) =>
         value is (byte)'_' or >= (byte)'a' and <= (byte)'z' or >= (byte)'A' and <= (byte)'Z';
