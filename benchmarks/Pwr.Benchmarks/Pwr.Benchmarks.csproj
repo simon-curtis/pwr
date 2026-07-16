@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Pwr.Language\Pwr.Language.csproj" />
+    <ProjectReference Include="..\..\src\Pwr.LanguageServer\Pwr.LanguageServer.csproj" />
   </ItemGroup>
 </Project>

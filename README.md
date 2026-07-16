@@ -76,15 +76,23 @@ For sustained parser profiling (excluding process startup and file I/O):
 dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-parser --script <script.ps1>
 ```
 
+Profile complete document analysis, including PowerShell semantic enrichment but
+excluding startup and file I/O:
+
+```powershell
+dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-analysis --script <script.ps1>
+```
+
 ## VS Code language server
 
 The extension provides live parser diagnostics for typed `.pwr` files and
 PowerShell `.ps1`, `.psm1`, and `.psd1` files. Diagnostics preserve the parser's
 UTF-8 byte spans while converting locations to the zero-based UTF-16
 coordinates required by LSP.
-Function-analysis failures are contained without disabling the rest of the
-document and are reported as `PWR1001` timeout or `PWR1002` structural-analysis
-diagnostics.
+PowerShell semantic enrichment uses a purpose-built lexer and parser shared by
+the hashtable and function analyzers. Strings and comments are consumed as
+atomic tokens, and malformed function bodies produce a contained `PWR1002`
+structural-analysis diagnostic without disabling other language features.
 
 Variable hover and inlay hints use flow-sensitive inference across the parsed
 top-level executable slice. A reassignment can therefore change a variable's
@@ -110,7 +118,10 @@ parameters, foreach variables, and function-local reads within the document.
 Empty hashtables grow structural types through indexed assignments. Guarded
 entries remain optional, so `[string]` assignments appear as `Key?: string`.
 Hashtable parameter shapes are also inferred conservatively from user-defined
-function calls. Known shapes flow through forwarded parameters, indexed array
+function calls. An indexed shape such as `$vars['Name'] = [string]$value`
+therefore enriches a later `-Vars $vars` call without changing the earlier
+`$vars = @{}` occurrence from its flow-sensitive `hashtable` type. Known shapes
+flow through forwarded parameters, indexed array
 arguments, `foreach` variables, and `ForEach-Object`'s `$_`; member hover marks
 properties absent from some known callers as optional possible properties.
 For `List[object]` plans, structural element types are recovered from

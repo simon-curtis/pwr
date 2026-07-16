@@ -138,8 +138,17 @@ public static class DocumentAnalyzer
 
         AddAutomaticVariableOccurrences(source, occurrences);
         AddBuiltInCommandOccurrences(source, occurrences);
-        PowerShellHashtableAnalyzer.AddOccurrences(source, occurrences);
-        PowerShellFunctionAnalyzer.AddOccurrences(source, variables, occurrences, hints, diagnostics);
+        var powerShellParser = new PowerShellAnalysisParser(source.GetText(new TextSpan(0, source.Length)));
+        var indexedHashtableShapes = new Dictionary<string, TypeSymbol>(StringComparer.OrdinalIgnoreCase);
+        PowerShellHashtableAnalyzer.AddOccurrences(source, powerShellParser, indexedHashtableShapes, occurrences);
+        PowerShellFunctionAnalyzer.AddOccurrences(
+            source,
+            powerShellParser,
+            variables,
+            indexedHashtableShapes,
+            occurrences,
+            hints,
+            diagnostics);
 
         return new DocumentAnalysis(diagnostics, occurrences, hints);
     }

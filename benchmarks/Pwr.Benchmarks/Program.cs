@@ -8,6 +8,11 @@ if (args.Contains("--profile-parser", StringComparer.Ordinal))
     return ParserProbe.Run(args, defaultFixture);
 }
 
+if (args.Contains("--profile-analysis", StringComparer.Ordinal))
+{
+    return AnalysisProbe.Run(args, defaultFixture);
+}
+
 var options = Options.Parse(args, defaultFixture);
 if (!File.Exists(options.ScriptPath))
 {

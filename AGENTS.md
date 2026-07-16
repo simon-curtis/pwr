@@ -22,4 +22,10 @@
   dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-parser --script <script.ps1> --warmup 100 --iterations 10000
   ```
 
-- Report the fixture and its byte size, PWR and `pwsh` median/P95 latency, median speedup, and sustained milliseconds and allocated bytes per parse. Compare only runs made on the same machine and power state.
+- Measure complete language-server document analysis, excluding startup and file I/O, with:
+
+  ```powershell
+  dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-analysis --script <script.ps1> --warmup 20 --iterations 1000
+  ```
+
+- Report the fixture and its byte size, PWR and `pwsh` median/P95 latency, median speedup, and sustained milliseconds and allocated bytes per parse or analysis. Compare only runs made on the same machine and power state.

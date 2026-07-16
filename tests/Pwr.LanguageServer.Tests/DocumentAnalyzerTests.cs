@@ -315,6 +315,28 @@ public sealed class DocumentAnalyzerTests
         await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": hashtable");
     }
 
+    [Test]
+    public async Task AnalyzeDocument_HashtableAnalysis_IgnoresCommentsAndLiteralStrings()
+    {
+        const string text = """
+            $vars = @{}
+            # $vars['Comment'] = 'not a property'
+            '$vars[''Literal''] = ''not a property'''
+            $vars['Real'] = 'value'
+            $vars
+            """;
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///vars.ps1", text);
+        var finalRead = analysis.GetHover(new LspPosition(4, 2)) ??
+            throw new InvalidOperationException("Final hashtable hover was not produced.");
+
+        await Assert.That(finalRead.Value).Contains("Real?: string");
+        await Assert.That(finalRead.Value).DoesNotContain("Comment");
+        await Assert.That(finalRead.Value).DoesNotContain("Literal");
+        await Assert.That(analysis.GetHover(new LspPosition(1, 11))).IsNull();
+        await Assert.That(analysis.GetHover(new LspPosition(2, 11))).IsNull();
+    }
+
     private static LspPosition ToLspPosition(SourceText source, int byteOffset)
     {
         var position = source.GetLspPosition(byteOffset);
@@ -650,6 +672,47 @@ public sealed class DocumentAnalyzerTests
         await Assert.That(setAuditEnv.Value).Contains("Possible duck-typed property (optional)");
         await Assert.That(path.Value).Contains("Path: string");
         await Assert.That(path.Value).Contains("inferred from calls to this function");
+    }
+
+    [Test]
+    public async Task AnalyzeDocument_HashtableParameter_UsesIndexedShapePassedAtCallSite()
+    {
+        const string text = """
+            function Read-SqlcmdBatches {
+                param([string[]]$Lines, [hashtable]$Vars)
+                $Vars
+                Read-SqlcmdBatches -Lines $Lines -Vars $Vars
+            }
+
+            $vars = @{}
+            $vars['DataComparisonDateTime'] = '2026-07-16'
+            $vars['FinancialYear'] = '2026'
+            Read-SqlcmdBatches -Lines @('select 1') -Vars $vars
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///batches.ps1", text);
+        var parameterDeclaration = text.IndexOf("$Vars", StringComparison.Ordinal);
+        var parameterReadOffset = text.IndexOf("$Vars", parameterDeclaration + 1, StringComparison.Ordinal);
+        var forwardedReadOffset = text.IndexOf("$Vars", parameterReadOffset + 1, StringComparison.Ordinal);
+        var parameterRead = analysis.GetHover(ToLspPosition(
+            source,
+            parameterReadOffset + 2)) ??
+            throw new InvalidOperationException("Hashtable parameter hover was not produced.");
+        var forwardedRead = analysis.GetHover(ToLspPosition(
+            source,
+            forwardedReadOffset + 2)) ??
+            throw new InvalidOperationException("Forwarded hashtable hover was not produced.");
+        var callSiteValue = analysis.GetHover(ToLspPosition(
+            source,
+            text.LastIndexOf("$vars", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Call-site hashtable hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics).IsEmpty();
+        foreach (var hover in new[] { parameterRead, forwardedRead, callSiteValue })
+        {
+            await Assert.That(hover.Value).Contains("DataComparisonDateTime?: string");
+            await Assert.That(hover.Value).Contains("FinancialYear?: string");
+        }
     }
 
     [Test]
