@@ -96,7 +96,7 @@ internal sealed class Parser : IDisposable
         }
 
         if (Current.Kind == SyntaxKind.VariableToken && Peek(1).Kind == SyntaxKind.EqualsToken &&
-            IsSimpleExpressionStatement(offset: 2))
+            (IsSimpleExpressionStatement(offset: 2) || IsCommandExpressionStatement(offset: 2)))
         {
             return ParseAssignmentStatement();
         }
@@ -319,6 +319,19 @@ internal sealed class Parser : IDisposable
 
     private ExpressionSyntax ParsePrimaryExpression()
     {
+        var expression = ParseAtomExpression();
+        while (Current.Kind == SyntaxKind.DotToken)
+        {
+            var dot = NextToken();
+            var member = MatchToken(SyntaxKind.IdentifierToken);
+            expression = new MemberAccessExpressionSyntax(expression, dot, member);
+        }
+
+        return expression;
+    }
+
+    private ExpressionSyntax ParseAtomExpression()
+    {
         switch (Current.Kind)
         {
             case SyntaxKind.OpenParenthesisToken:
@@ -341,11 +354,33 @@ internal sealed class Parser : IDisposable
             case SyntaxKind.VariableToken:
                 return new VariableExpressionSyntax(NextToken());
             case SyntaxKind.IdentifierToken:
-                return new NameExpressionSyntax(NextToken());
+                return ParseCommandExpression();
             default:
                 var missing = MatchToken(SyntaxKind.NumberToken);
                 return new LiteralExpressionSyntax(missing, 0L);
         }
+    }
+
+    private CommandExpressionSyntax ParseCommandExpression()
+    {
+        var command = MatchToken(SyntaxKind.IdentifierToken);
+        var arguments = new List<ExpressionSyntax>();
+        while (CanStartCommandArgument(Current.Kind))
+        {
+            arguments.Add(ParseCommandArgument());
+        }
+
+        return new CommandExpressionSyntax(command, arguments);
+    }
+
+    private ExpressionSyntax ParseCommandArgument()
+    {
+        if (Current.Kind == SyntaxKind.IdentifierToken)
+        {
+            return new NameExpressionSyntax(NextToken());
+        }
+
+        return ParsePrimaryExpression();
     }
 
     private SyntaxToken MatchToken(SyntaxKind kind)
@@ -451,6 +486,51 @@ internal sealed class Parser : IDisposable
 
         return false;
     }
+
+    private bool IsCommandExpressionStatement(int offset)
+    {
+        var firstKind = Peek(offset).Kind;
+        if (firstKind is not (SyntaxKind.IdentifierToken or SyntaxKind.OpenParenthesisToken))
+        {
+            return false;
+        }
+
+        var depth = 0;
+        for (var index = _position + offset; index < _tokenCount; index++)
+        {
+            var kind = _tokens[index].Kind;
+            if (depth == 0 && (IsSeparator(kind) || kind is SyntaxKind.EndOfFileToken or SyntaxKind.CloseBraceToken))
+            {
+                return index > _position + offset;
+            }
+
+            if (kind == SyntaxKind.OpenParenthesisToken)
+            {
+                depth++;
+            }
+            else if (kind == SyntaxKind.CloseParenthesisToken)
+            {
+                if (--depth < 0)
+                {
+                    return false;
+                }
+            }
+            else if (kind is not (
+                SyntaxKind.IdentifierToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
+                SyntaxKind.NumberToken or SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or
+                SyntaxKind.NullKeyword or SyntaxKind.DotToken))
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CanStartCommandArgument(SyntaxKind kind) => kind is
+        SyntaxKind.IdentifierToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
+        SyntaxKind.NumberToken or SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or
+        SyntaxKind.NullKeyword or SyntaxKind.OpenParenthesisToken;
 
     private static bool TryGetCloseKind(SyntaxKind openKind, out SyntaxKind closeKind)
     {

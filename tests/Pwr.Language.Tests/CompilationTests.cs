@@ -5,6 +5,23 @@ namespace Pwr.Language.Tests;
 public sealed class CompilationTests
 {
     [Test]
+    public async Task Evaluate_CommandMemberExpression_ReturnsDiagnosticsWithoutThrowing()
+    {
+        const string source = """
+            $ArmDir = 'C:\arm\scripts'
+            $Installer = (Resolve-Path (Join-Path $ArmDir '..\..\Installer')).Path
+            """;
+
+        using var compilation = Compilation.CreateScript(source);
+
+        var result = compilation.Evaluate();
+
+        await Assert.That(result.Succeeded).IsFalse();
+        await Assert.That(result.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("Command execution is not implemented", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
     [Arguments("1 + 2 * 3", 7L)]
     [Arguments("(1 + 2) * 3", 9L)]
     [Arguments("-10 + 3", -7L)]

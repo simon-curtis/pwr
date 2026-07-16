@@ -94,6 +94,8 @@ internal sealed class Binder
         ParenthesizedExpressionSyntax parenthesized => BindExpression(parenthesized.Expression),
         UnaryExpressionSyntax unary => BindUnaryExpression(unary),
         BinaryExpressionSyntax binary => BindBinaryExpression(binary),
+        CommandExpressionSyntax command => BindCommandExpression(command),
+        MemberAccessExpressionSyntax member => BindMemberAccessExpression(member),
         _ => throw new InvalidOperationException($"Unexpected expression syntax {syntax.Kind}."),
     };
 
@@ -170,6 +172,28 @@ internal sealed class Binder
         }
 
         return new BoundBinaryExpression(left, syntax.OperatorToken.Kind, right, resultType);
+    }
+
+    private BoundLiteralExpression BindCommandExpression(CommandExpressionSyntax syntax)
+    {
+        foreach (var argument in syntax.Arguments)
+        {
+            _ = BindExpression(argument);
+        }
+
+        _diagnostics.Report(
+            syntax.Command.Span,
+            $"Command execution is not implemented yet ('{syntax.Command.Text}').");
+        return new BoundLiteralExpression(null, TypeSymbol.Error);
+    }
+
+    private BoundLiteralExpression BindMemberAccessExpression(MemberAccessExpressionSyntax syntax)
+    {
+        _ = BindExpression(syntax.Expression);
+        _diagnostics.Report(
+            syntax.Member.Span,
+            $"Member access is not implemented yet ('.{syntax.Member.Text}').");
+        return new BoundLiteralExpression(null, TypeSymbol.Error);
     }
 
     private static bool CanAssign(TypeSymbol target, TypeSymbol source) =>

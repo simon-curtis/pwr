@@ -9,6 +9,10 @@ Hover shows the inferred type at each variable occurrence. Inlay hints show the
 type inferred by each assignment, and reassignment updates the type only from
 that point forward.
 
+Built-in cmdlets, functions, and aliases provide hover information at command
+positions, including pipeline stages. Hover shows their module, output type,
+syntax or alias target, and available synopsis.
+
 The bundled server is framework-dependent and requires the .NET 10 runtime.
 Set `pwr.languageServer.path` to use another server DLL or a self-contained
 server executable.

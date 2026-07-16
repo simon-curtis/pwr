@@ -87,6 +87,16 @@ Variable hover and inlay hints use flow-sensitive inference across the parsed
 top-level executable slice. A reassignment can therefore change a variable's
 type for that occurrence and subsequent reads.
 
+Built-in command hover uses a generated baseline catalog containing cmdlets,
+functions, and aliases from PowerShell's shipped modules. The catalog records
+command kind, module, output type, synopsis, and alias target. It is also the
+machine-readable compatibility ledger for replacing each command with a native
+PWR implementation over time. Refresh it against an installed PowerShell with:
+
+```powershell
+pwsh -NoLogo -NoProfile -File scripts/Generate-BuiltInCommandCatalog.ps1
+```
+
 Build and package the extension:
 
 ```powershell

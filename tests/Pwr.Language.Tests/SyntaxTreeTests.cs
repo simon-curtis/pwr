@@ -42,6 +42,26 @@ public sealed class SyntaxTreeTests
     }
 
     [Test]
+    public async Task Parse_NestedCommandsAndMemberAccess_BuildsExpressionTree()
+    {
+        const string source = "$Installer = (Resolve-Path (Join-Path $ArmDir '..\\..\\..\\DatabaseInstaller\\Installer')).Path";
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).Count().IsEqualTo(0);
+        var assignment = (AssignmentStatementSyntax)tree.Root.Statements.Single();
+        var member = (MemberAccessExpressionSyntax)assignment.Expression;
+        await Assert.That(member.Member.Text).IsEqualTo("Path");
+        var resolveParentheses = (ParenthesizedExpressionSyntax)member.Expression;
+        var resolve = (CommandExpressionSyntax)resolveParentheses.Expression;
+        await Assert.That(resolve.Command.Text).IsEqualTo("Resolve-Path");
+        var joinParentheses = (ParenthesizedExpressionSyntax)resolve.Arguments.Single();
+        var join = (CommandExpressionSyntax)joinParentheses.Expression;
+        await Assert.That(join.Command.Text).IsEqualTo("Join-Path");
+        await Assert.That(join.Arguments).Count().IsEqualTo(2);
+    }
+
+    [Test]
     public async Task Parse_RepresentativePowerShellScript_BuildsStructuralTree()
     {
         const string source = """
