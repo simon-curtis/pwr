@@ -1,0 +1,71 @@
+using Pwr.Language.Syntax;
+using Pwr.Language.Syntax.Expressions;
+using Pwr.Language.Syntax.Statements;
+
+namespace Pwr.Language.Tests;
+
+public sealed class SyntaxTreeTests
+{
+    [Test]
+    public async Task Parse_Multiplication_BindsMoreTightlyThanAddition()
+    {
+        var tree = SyntaxTree.Parse("1 + 2 * 3");
+
+        await Assert.That(tree.Diagnostics).Count().IsEqualTo(0);
+        await Assert.That(tree.Root.Statements).Count().IsEqualTo(1);
+        var statement = (ExpressionStatementSyntax)tree.Root.Statements.Single();
+        var addition = (BinaryExpressionSyntax)statement.Expression;
+        await Assert.That(addition.OperatorToken.Kind).IsEqualTo(SyntaxKind.PlusToken);
+        var multiplication = (BinaryExpressionSyntax)addition.Right;
+        await Assert.That(multiplication.OperatorToken.Kind).IsEqualTo(SyntaxKind.StarToken);
+    }
+
+    [Test]
+    public async Task Parse_Comment_IsTrivia()
+    {
+        var tree = SyntaxTree.Parse("1 # ignored");
+
+        await Assert.That(tree.Diagnostics).Count().IsEqualTo(0);
+        await Assert.That(tree.Root.Statements).Count().IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Parse_RepresentativePowerShellScript_BuildsStructuralTree()
+    {
+        const string source = """
+            [CmdletBinding()]
+            param([string]$Server, [switch]$Force)
+
+            function Invoke-Work {
+                param([hashtable]$Step)
+                if (-not (Test-Path -LiteralPath $Step.Path)) {
+                    throw "File not found: $($Step.Path)"
+                }
+
+                foreach ($item in @($Step.Items | Where-Object { $_.Enabled })) {
+                    $item.Run()
+                }
+            }
+
+            $steps = @(
+                @{ Name = 'first'; Items = @() }
+                @{ Name = 'second'; Items = @() }
+            )
+
+            try { Invoke-Work -Step $steps[0] }
+            finally { Write-Host 'done' }
+            """;
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).Count().IsEqualTo(0);
+        await Assert.That(tree.TokenCount).IsGreaterThan(50);
+        await Assert.That(tree.Root.Statements.OfType<CompoundStatementSyntax>().Count()).IsEqualTo(2);
+        await Assert.That(tree.StructuralNodeCount).IsGreaterThan(10);
+        await Assert.That(
+            tree.Root.Statements
+                .OfType<CompoundStatementSyntax>()
+                .SelectMany(statement => statement.Groups)
+                .Count()).IsGreaterThan(0);
+    }
+}

@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Pwr.Cli/Pwr.Cli.csproj" />
+    <Project Path="src/Pwr.Language/Pwr.Language.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Pwr.Language.Tests/Pwr.Language.Tests.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Pwr.Benchmarks/Pwr.Benchmarks.csproj" />
+  </Folder>
+</Solution>

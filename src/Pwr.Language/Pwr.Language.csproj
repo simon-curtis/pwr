@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>The PWR language frontend, semantic model, binder, and interpreter.</Description>
+  </PropertyGroup>
+</Project>

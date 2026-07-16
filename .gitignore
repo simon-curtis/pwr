@@ -2,6 +2,10 @@
 build/
 dist/
 target/
+bin/
+obj/
+TestResults/
+artifacts/
 
 # Local tooling
 .idea/

@@ -1,0 +1,11 @@
+root = true
+
+[*.cs]
+# Compiler terminology intentionally uses established names such as DiagnosticBag,
+# TypeSymbol.Int, and TypeSymbol.String.
+dotnet_diagnostic.CA1710.severity = none
+dotnet_diagnostic.CA1720.severity = none
+
+[tests/**/*.cs]
+# Scenario-style test names use underscores for readability.
+dotnet_diagnostic.CA1707.severity = none

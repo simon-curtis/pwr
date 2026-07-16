@@ -1,0 +1,146 @@
+using System.Globalization;
+using Pwr.Language;
+using Pwr.Language.Diagnostics;
+using Pwr.Language.Runtime;
+using Pwr.Language.Syntax;
+using Pwr.Language.Text;
+
+return Run(args);
+
+static int Run(string[] args)
+{
+    if (args is ["--help" or "-h"])
+    {
+        PrintHelp();
+        return 0;
+    }
+
+    var typed = args.Contains("--typed", StringComparer.Ordinal);
+    var parseOnly = args.Contains("--parse-only", StringComparer.Ordinal);
+    var filteredArgs = args
+        .Where(argument => argument is not ("--typed" or "--parse-only"))
+        .ToArray();
+
+    if (filteredArgs.Length == 0)
+    {
+        return RunRepl(typed ? LanguageOptions.Typed : LanguageOptions.PowerShell);
+    }
+
+    SourceText source;
+    string? path = null;
+    if (filteredArgs is ["-c" or "--command", var command])
+    {
+        source = SourceText.From(command);
+    }
+    else if (filteredArgs is [var filePath])
+    {
+        path = Path.IsPathFullyQualified(filePath) ? filePath : Path.GetFullPath(filePath);
+        if (!File.Exists(path))
+        {
+            Console.Error.WriteLine($"pwr: file not found: {path}");
+            return 2;
+        }
+
+        source = SourceText.FromUtf8(File.ReadAllBytes(path), path);
+        typed |= string.Equals(Path.GetExtension(path), ".pwr", StringComparison.OrdinalIgnoreCase);
+    }
+    else
+    {
+        Console.Error.WriteLine("pwr: invalid arguments. Use --help for usage.");
+        return 2;
+    }
+
+    var options = typed ? LanguageOptions.Typed : LanguageOptions.PowerShell;
+    if (parseOnly)
+    {
+        return Parse(source, options);
+    }
+
+    return Evaluate(source, options, new EvaluationSession());
+}
+
+static int Parse(SourceText source, LanguageOptions options)
+{
+    using var syntaxTree = SyntaxTree.Parse(source, options);
+    foreach (var diagnostic in syntaxTree.Diagnostics)
+    {
+        PrintDiagnostic(syntaxTree.Text, diagnostic);
+    }
+
+    if (syntaxTree.Diagnostics.Count != 0)
+    {
+        return 1;
+    }
+
+#if !RELEASE
+    Console.WriteLine($"Parsed {syntaxTree.Text.Length} UTF-8 bytes and {syntaxTree.TokenCount} tokens in {syntaxTree.Root.Statements.Count} top-level statement(s).");
+#endif
+    return 0;
+}
+
+static int RunRepl(LanguageOptions options)
+{
+    var session = new EvaluationSession();
+    while (true)
+    {
+        Console.Write("pwr> ");
+        var line = Console.ReadLine();
+        if (line is null)
+        {
+            return 0;
+        }
+
+        Evaluate(SourceText.From(line), options, session);
+    }
+}
+
+static int Evaluate(SourceText source, LanguageOptions options, EvaluationSession session)
+{
+    using var compilation = Compilation.CreateScript(source, options);
+    var result = compilation.Evaluate(session);
+    if (!result.Succeeded)
+    {
+        foreach (var diagnostic in result.Diagnostics)
+        {
+            PrintDiagnostic(compilation.SyntaxTree.Text, diagnostic);
+        }
+
+        return 1;
+    }
+
+    if (result.Value is not null)
+    {
+        Console.WriteLine(Convert.ToString(result.Value, CultureInfo.InvariantCulture));
+    }
+
+    return 0;
+}
+
+static void PrintDiagnostic(SourceText source, Diagnostic diagnostic)
+{
+    var position = source.GetLinePosition(diagnostic.Span.Start);
+
+    var location = source.FilePath is null
+        ? $"({position.Line},{position.Column})"
+        : $"{source.FilePath}({position.Line},{position.Column})";
+    Console.Error.WriteLine($"{location}: error PWR0001: {diagnostic.Message}");
+}
+
+static void PrintHelp()
+{
+    Console.WriteLine("""
+        PWR - PowerShell compatibility, without the wait.
+
+        Usage:
+          pwr                         Start the REPL
+          pwr [-c|--command] <text>   Evaluate a command
+          pwr <file.ps1|file.pwr>     Evaluate a script
+
+        Options:
+          --typed                    Enable typed PWR extensions
+          --parse-only               Parse and validate without executing
+          -h, --help                 Show help
+
+        Files ending in .pwr enable typed mode automatically.
+        """);
+}
