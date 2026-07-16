@@ -1,0 +1,3 @@
+# Press F5, then introduce a syntax error here to see live PWR diagnostics.
+let $answer: int = 40 + 2
+$answer

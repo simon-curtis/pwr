@@ -1,0 +1,85 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "PWR",
+  "scopeName": "source.pwr",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#variables" },
+    { "include": "#numbers" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.pwr",
+          "begin": "<#",
+          "end": "#>"
+        },
+        {
+          "name": "comment.line.number-sign.pwr",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.pwr",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.pwr", "match": "`[0abfnrtv`\"$]" },
+            { "name": "variable.other.pwr", "match": "\\$[A-Za-z_?][A-Za-z0-9_?]*" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.pwr",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            { "name": "constant.character.escape.pwr", "match": "''" }
+          ]
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.pwr",
+          "match": "(?i)\\b(let|function|param|if|elseif|else|foreach|for|in|while|do|switch|try|catch|finally|throw|return|continue|break|exit|default)\\b"
+        },
+        {
+          "name": "constant.language.pwr",
+          "match": "(?i)\\$(true|false|null)\\b"
+        }
+      ]
+    },
+    "variables": {
+      "patterns": [
+        {
+          "name": "variable.other.pwr",
+          "match": "\\$[A-Za-z_?][A-Za-z0-9_?]*"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.integer.pwr",
+          "match": "(?<![A-Za-z0-9_])\\d+(?![A-Za-z0-9_])"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.pwr",
+          "match": "(?i)(-not|-eq|-ne|-lt|-le|-gt|-ge|-and|-or|-match|-in|-as|-join|-f|\\+\\+|\\+=|::|\\.\\.|[+*/=|&-])"
+        }
+      ]
+    }
+  }
+}

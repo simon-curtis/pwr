@@ -2,9 +2,11 @@
   <Folder Name="/src/">
     <Project Path="src/Pwr.Cli/Pwr.Cli.csproj" />
     <Project Path="src/Pwr.Language/Pwr.Language.csproj" />
+    <Project Path="src/Pwr.LanguageServer/Pwr.LanguageServer.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Pwr.Language.Tests/Pwr.Language.Tests.csproj" />
+    <Project Path="tests/Pwr.LanguageServer.Tests/Pwr.LanguageServer.Tests.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/Pwr.Benchmarks/Pwr.Benchmarks.csproj" />

@@ -57,6 +57,52 @@ public sealed class SourceText
         return new LinePosition(line, column);
     }
 
+    /// <summary>
+    /// Converts a UTF-8 byte offset to the zero-based UTF-16 position used by LSP.
+    /// </summary>
+    public LinePosition GetLspPosition(int byteOffset)
+    {
+        var source = _utf8.AsSpan(0, Math.Clamp(byteOffset, 0, _utf8.Length));
+        var line = 0;
+        var character = 0;
+        var position = 0;
+        while (position < source.Length)
+        {
+            var current = source[position];
+            if (current is (byte)'\r' or (byte)'\n')
+            {
+                line++;
+                character = 0;
+                position += current == (byte)'\r' && position + 1 < source.Length &&
+                    source[position + 1] == (byte)'\n'
+                    ? 2
+                    : 1;
+                continue;
+            }
+
+            if (current < 0x80)
+            {
+                character++;
+                position++;
+                continue;
+            }
+
+            var status = Rune.DecodeFromUtf8(source[position..], out var rune, out var consumed);
+            if (status == OperationStatus.Done)
+            {
+                position += consumed;
+                character += rune.Utf16SequenceLength;
+            }
+            else
+            {
+                position++;
+                character++;
+            }
+        }
+
+        return new LinePosition(line, character);
+    }
+
     public static SourceText From(string text, string? filePath = null) =>
         new(Encoding.UTF8.GetBytes(text), filePath);
 

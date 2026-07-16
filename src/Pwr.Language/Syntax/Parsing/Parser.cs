@@ -8,12 +8,15 @@ namespace Pwr.Language.Syntax.Parsing;
 
 internal sealed class Parser : IDisposable
 {
+    private const int MaximumNestingDepth = 256;
     private readonly SourceText _source;
     private readonly LexedToken[] _tokens;
     private readonly int _tokenCount;
     private readonly GreenNodeArena _arena;
     private readonly DiagnosticBag _diagnostics = new();
     private int _position;
+    private int _groupDepth;
+    private int _expressionDepth;
 
     public Parser(SourceText source, LanguageOptions options)
     {
@@ -186,15 +189,36 @@ internal sealed class Parser : IDisposable
     {
         var open = NextRawToken();
         _ = TryGetCloseKind(open.Kind, out var expectedClose);
-        var elements = ParseStructuralElements(stopAtStatementTerminator: false, expectedClose);
-        var close = MatchRawToken(expectedClose);
-        return _arena.Add(new GreenNode(
-            open.Kind,
-            open.Span,
-            close.Kind,
-            close.Span,
-            elements.FirstGroup,
-            GreenNodeArena.None));
+        if (_groupDepth >= MaximumNestingDepth)
+        {
+            _diagnostics.Report(open.Span, $"Maximum nesting depth of {MaximumNestingDepth} exceeded.");
+            var recoveredClose = SkipDeepTokenGroup(expectedClose);
+            return _arena.Add(new GreenNode(
+                open.Kind,
+                open.Span,
+                recoveredClose.Kind,
+                recoveredClose.Span,
+                GreenNodeArena.None,
+                GreenNodeArena.None));
+        }
+
+        _groupDepth++;
+        try
+        {
+            var elements = ParseStructuralElements(stopAtStatementTerminator: false, expectedClose);
+            var close = MatchRawToken(expectedClose);
+            return _arena.Add(new GreenNode(
+                open.Kind,
+                open.Span,
+                close.Kind,
+                close.Span,
+                elements.FirstGroup,
+                GreenNodeArena.None));
+        }
+        finally
+        {
+            _groupDepth--;
+        }
     }
 
     private LetStatementSyntax ParseLetStatement()
@@ -217,6 +241,31 @@ internal sealed class Parser : IDisposable
     }
 
     private ExpressionSyntax ParseExpression(int parentPrecedence = 0)
+    {
+        if (_expressionDepth >= MaximumNestingDepth)
+        {
+            _diagnostics.Report(Current.Span, $"Maximum expression depth of {MaximumNestingDepth} exceeded.");
+            var span = Current.Span;
+            if (Current.Kind != SyntaxKind.EndOfFileToken)
+            {
+                NextRawToken();
+            }
+
+            return new LiteralExpressionSyntax(new SyntaxToken(SyntaxKind.NumberToken, _source, span, 0L), 0L);
+        }
+
+        _expressionDepth++;
+        try
+        {
+            return ParseExpressionCore(parentPrecedence);
+        }
+        finally
+        {
+            _expressionDepth--;
+        }
+    }
+
+    private ExpressionSyntax ParseExpressionCore(int parentPrecedence)
     {
         ExpressionSyntax left;
         var unaryPrecedence = SyntaxFacts.GetUnaryPrecedence(Current.Kind);
@@ -245,6 +294,27 @@ internal sealed class Parser : IDisposable
         }
 
         return left;
+    }
+
+    private LexedToken SkipDeepTokenGroup(SyntaxKind expectedClose)
+    {
+        var depth = 1;
+        while (Current.Kind != SyntaxKind.EndOfFileToken)
+        {
+            var token = NextRawToken();
+            if (TryGetCloseKind(token.Kind, out _))
+            {
+                depth++;
+            }
+            else if (IsClosingToken(token.Kind) && --depth == 0)
+            {
+                return token.Kind == expectedClose
+                    ? token
+                    : new LexedToken(expectedClose, token.Span);
+            }
+        }
+
+        return new LexedToken(expectedClose, new TextSpan(Current.Span.Start, 0));
     }
 
     private ExpressionSyntax ParsePrimaryExpression()

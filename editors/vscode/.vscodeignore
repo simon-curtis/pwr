@@ -1,0 +1,8 @@
+.vscode/**
+node_modules/**
+scripts/**
+src/**
+**/*.map
+test-fixtures/**
+tsconfig.json
+package-lock.json

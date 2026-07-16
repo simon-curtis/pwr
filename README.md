@@ -25,6 +25,8 @@ The solution contains:
 
 - `src/Pwr.Language` — syntax, semantics, binding, and execution;
 - `src/Pwr.Cli` — the `pwr` command and REPL;
+- `src/Pwr.LanguageServer` — the crash-contained stdio language server;
+- `editors/vscode` — the VS Code language client and PWR editor support;
 - `tests/Pwr.Language.Tests` — executable language specifications.
 
 ## Typed PWR
@@ -73,3 +75,37 @@ For sustained parser profiling (excluding process startup and file I/O):
 ```powershell
 dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-parser --script <script.ps1>
 ```
+
+## VS Code language server
+
+The extension provides live parser diagnostics for typed `.pwr` files and
+PowerShell `.ps1`, `.psm1`, and `.psd1` files. Diagnostics preserve the parser's
+UTF-8 byte spans while converting locations to the zero-based UTF-16
+coordinates required by LSP.
+
+Variable hover and inlay hints use flow-sensitive inference across the parsed
+top-level executable slice. A reassignment can therefore change a variable's
+type for that occurrence and subsequent reads.
+
+Build and package the extension:
+
+```powershell
+Set-Location editors/vscode
+npm install
+npm run build
+npm run package
+```
+
+Install the resulting VSIX with **Extensions: Install from VSIX**. The bundled
+server requires the .NET 10 runtime. For a self-contained build, publish
+`src/Pwr.LanguageServer` for the target platform and set
+`pwr.languageServer.path` to the resulting executable.
+
+For extension development, build once and launch VS Code with:
+
+```powershell
+code editors/vscode
+```
+
+Then press F5 and select **Run PWR LSP Extension**. Its pre-launch task rebuilds
+both the client and server and opens the included `.pwr` test fixture.

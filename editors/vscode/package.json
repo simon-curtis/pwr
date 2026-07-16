@@ -1,0 +1,101 @@
+{
+  "name": "pwr-language-support",
+  "displayName": "PWR Language Support",
+  "description": "Parser diagnostics and language support for PWR and PowerShell files.",
+  "version": "0.1.0",
+  "publisher": "pwr-lang",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "pwr",
+    "powershell",
+    "language-server",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:pwr",
+    "onLanguage:powershell"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "pwr",
+        "aliases": [
+          "PWR",
+          "pwr"
+        ],
+        "extensions": [
+          ".pwr"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "powershell",
+        "aliases": [
+          "PowerShell",
+          "powershell"
+        ],
+        "extensions": [
+          ".ps1",
+          ".psm1",
+          ".psd1"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pwr",
+        "scopeName": "source.pwr",
+        "path": "./syntaxes/pwr.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "PWR",
+      "properties": {
+        "pwr.languageServer.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Optional absolute path to Pwr.LanguageServer.dll or a self-contained PWR language-server executable."
+        },
+        "pwr.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "scope": "window",
+          "description": "Trace communication between VS Code and the PWR language server."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "clean": "node ./scripts/clean.mjs",
+    "build:server": "dotnet publish ../../src/Pwr.LanguageServer/Pwr.LanguageServer.csproj -c Release --self-contained false -o server",
+    "compile": "npm run check && node ./scripts/build-client.mjs",
+    "build": "npm run clean && npm run build:server && npm run compile",
+    "check": "tsc -p ./ --noEmit",
+    "package": "npm run build && node ./scripts/package.mjs"
+  },
+  "dependencies": {
+    "vscode-languageclient": "10.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.13",
+    "@types/vscode": "1.100.0",
+    "esbuild": "0.28.1",
+    "typescript": "7.0.2"
+  }
+}

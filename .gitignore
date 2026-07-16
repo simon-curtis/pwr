@@ -1,15 +1,21 @@
 # Build output
 build/
 dist/
+node_modules/
 target/
 bin/
 obj/
 TestResults/
 artifacts/
+editors/vscode/server/
+*.vsix
 
 # Local tooling
 .idea/
 .vscode/
+!editors/vscode/.vscode/
+!editors/vscode/.vscode/launch.json
+!editors/vscode/.vscode/tasks.json
 *.user
 
 # Operating-system files

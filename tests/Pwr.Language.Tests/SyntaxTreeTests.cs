@@ -7,6 +7,18 @@ namespace Pwr.Language.Tests;
 public sealed class SyntaxTreeTests
 {
     [Test]
+    public async Task Parse_ExcessiveNesting_ReportsDiagnosticWithoutOverflowingStack()
+    {
+        var source = string.Concat(new string('(', 10_000), "1", new string(')', 10_000));
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).Count().IsGreaterThan(0);
+        await Assert.That(tree.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("depth", StringComparison.OrdinalIgnoreCase))).IsTrue();
+    }
+
+    [Test]
     public async Task Parse_Multiplication_BindsMoreTightlyThanAddition()
     {
         var tree = SyntaxTree.Parse("1 + 2 * 3");
