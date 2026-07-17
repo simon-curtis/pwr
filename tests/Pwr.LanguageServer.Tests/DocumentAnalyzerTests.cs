@@ -5,6 +5,19 @@ namespace Pwr.LanguageServer.Tests;
 public sealed class DocumentAnalyzerTests
 {
     [Test]
+    public async Task AnalyzeDocument_PublishesLintWarningsWithStableCodes()
+    {
+        const string text = "function Test($unused) { return 1; $value = 2 }";
+
+        var diagnostics = DocumentAnalyzer.Analyze("file:///lint.ps1", text);
+
+        await Assert.That(diagnostics.Any(diagnostic =>
+            diagnostic.Code == "PWR2002" && diagnostic.Severity == 2)).IsTrue();
+        await Assert.That(diagnostics.Any(diagnostic =>
+            diagnostic.Code == "PWR2003" && diagnostic.Severity == 2)).IsTrue();
+    }
+
+    [Test]
     public async Task MissingExpression_DoesNotPreventFollowingAssignmentHover()
     {
         const string text = "$result =\n$output = 40 + 2\n$output";
@@ -49,7 +62,7 @@ public sealed class DocumentAnalyzerTests
         var call = analysis.GetHover(new LspPosition(6, 4)) ??
             throw new InvalidOperationException("Function call hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(function.Value).Contains("function Expand-Vars([string]$Text, [hashtable]$Vars): string");
         await Assert.That(textParameter.Value).Contains("$Text: string");
         await Assert.That(varsParameter.Value).Contains("$Vars: hashtable");
@@ -93,7 +106,7 @@ public sealed class DocumentAnalyzerTests
         var returnTypeHint = analysis.InlayHints.Single(hint => hint.Label == ": void");
         var loopTypeHint = analysis.InlayHints.Single(hint => hint.Position == new LspPosition(3, 17));
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(function.Value).Contains("function Read-SqlcmdBatches(");
         await Assert.That(function.Value).Contains("): void");
         await Assert.That(returnTypeHint.Label).IsEqualTo(": void");
@@ -135,7 +148,7 @@ public sealed class DocumentAnalyzerTests
         var literalPath = analysis.GetHover(new LspPosition(7, 42)) ??
             throw new InvalidOperationException("Nested built-in parameter hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(parameter.Value).Contains("-Lines <string[]>");
         await Assert.That(parameter.Value).Contains("**Parameter**");
         await Assert.That(parameter.Value).Contains("Type: `string[]`");
@@ -203,7 +216,7 @@ public sealed class DocumentAnalyzerTests
         var read = analysis.GetHover(new LspPosition(1, 2)) ??
             throw new InvalidOperationException("File array read hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(assignment.Value).Contains("$files: FileInfo[]");
         await Assert.That(read.Value).Contains("$files: FileInfo[]");
         await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": FileInfo[]");
@@ -229,7 +242,7 @@ public sealed class DocumentAnalyzerTests
             throw new InvalidOperationException("File name property hover was not produced.");
         var loopHint = analysis.InlayHints.Single(hint => hint.Position == new LspPosition(3, 18));
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(loopVariable.Value).Contains("$file: FileInfo");
         await Assert.That(loopHint.Label).IsEqualTo(": FileInfo");
         await Assert.That(nameProperty.Value).Contains("FileInfo.Name { get; }");
@@ -258,7 +271,7 @@ public sealed class DocumentAnalyzerTests
             text.LastIndexOf("$cols", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("Returned column hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(assignment.Value).Contains("$cols: string[]");
         await Assert.That(returnedValue.Value).Contains("$cols: string[]");
         await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": string[]");
@@ -287,7 +300,7 @@ public sealed class DocumentAnalyzerTests
             text.IndexOf("$ordered", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("Ordered dictionary hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(plain.Value).Contains("$plain: hashtable");
         await Assert.That(ordered.Value).Contains("$ordered: OrderedDictionary");
         await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": hashtable");
@@ -320,7 +333,7 @@ public sealed class DocumentAnalyzerTests
         var finalRead = analysis.GetHover(ToLspPosition(source, text.LastIndexOf("$vars", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("Final hashtable hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(initial.Value).Contains("$vars: hashtable");
         await Assert.That(financialMutation.Value).Contains("DataComparisonDateTime?: string");
         await Assert.That(financialMutation.Value).Contains("FinancialYear?: string");
@@ -371,7 +384,7 @@ public sealed class DocumentAnalyzerTests
         var capture = analysis.GetHover(new LspPosition(2, 10)) ??
             throw new InvalidOperationException("Regex capture hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(capture.Value).Contains("$matches[1]: string");
         await Assert.That(capture.Value).Contains("Text captured by the most recent successful regular-expression match.");
         await Assert.That(capture.Range).IsEqualTo(
@@ -398,7 +411,7 @@ public sealed class DocumentAnalyzerTests
         var secondTrim = analysis.GetHover(new LspPosition(3, 35)) ??
             throw new InvalidOperationException("Chained Trim method hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(function.Value).Contains("function Get-Capture([string]$Text): string");
         await Assert.That(firstTrim.Value).Contains("string Trim()");
         await Assert.That(secondTrim.Value).Contains("string Trim(params char[] trimChars)");
@@ -426,7 +439,7 @@ public sealed class DocumentAnalyzerTests
         var function = analysis.GetHover(new LspPosition(0, 12)) ??
             throw new InvalidOperationException("Function hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(assignment.Value).Contains("$inc: string");
         await Assert.That(returnedValue.Value).Contains("$inc: string");
         await Assert.That(function.Value).Contains("function Get-IncludePath([string]$Line): string");
@@ -490,7 +503,7 @@ public sealed class DocumentAnalyzerTests
         var variable = analysis.GetHover(new LspPosition(8, 6)) ??
             throw new InvalidOperationException("Variable hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(function.Value).Contains("function Invoke-SqlFile");
         await Assert.That(variable.Value).Contains("$vars:");
     }
@@ -527,7 +540,7 @@ public sealed class DocumentAnalyzerTests
             text.LastIndexOf("$batches", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("Returned list hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(assignment.Value).Contains("$batches: List[string]");
         await Assert.That(loopVariable.Value).Contains("$batch: string");
         await Assert.That(addMethod.Value).Contains("void Add(string item)");
@@ -568,7 +581,7 @@ public sealed class DocumentAnalyzerTests
             text.IndexOf(".Open", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("SqlConnection.Open hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(connection.Value).Contains("$conn: SqlConnection");
         await Assert.That(createCommand.Value).Contains("SqlCommand CreateCommand()");
         await Assert.That(command.Value).Contains("$cmd: SqlCommand");
@@ -603,7 +616,7 @@ public sealed class DocumentAnalyzerTests
             text.LastIndexOf("$dir", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("Returned directory hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(assignment.Value).Contains("$dir: string");
         await Assert.That(method.Value).Contains("string GetDirectoryName(");
         await Assert.That(method.Value).Contains("Imported .NET method");
@@ -641,7 +654,7 @@ public sealed class DocumentAnalyzerTests
             text.IndexOf("Measure-Work", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("Function hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(elapsed.Value).Contains("Elapsed: TimeSpan");
         await Assert.That(totalSeconds.Value).Contains("TotalSeconds: double");
         await Assert.That(seconds.Value).Contains("$seconds: double");
@@ -681,7 +694,7 @@ public sealed class DocumentAnalyzerTests
             text.IndexOf("$Step.Path", StringComparison.Ordinal) + 7)) ??
             throw new InvalidOperationException("Path property hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(setAuditEnv.Value).Contains("SetAuditEnv?: bool");
         await Assert.That(setAuditEnv.Value).Contains("Possible duck-typed property (optional)");
         await Assert.That(path.Value).Contains("Path: string");
@@ -721,7 +734,7 @@ public sealed class DocumentAnalyzerTests
             text.LastIndexOf("$vars", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("Call-site hashtable hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         foreach (var hover in new[] { parameterRead, forwardedRead, callSiteValue })
         {
             await Assert.That(hover.Value).Contains("DataComparisonDateTime?: string");
@@ -771,7 +784,7 @@ public sealed class DocumentAnalyzerTests
             text.IndexOf(".SetAuditEnv", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("SetAuditEnv property hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(plan.Value).Contains("$plan: List[object]");
         await Assert.That(item.Value).Contains("$item: @{ Step:");
         await Assert.That(item.Value).Contains("SetAuditEnv?: bool");
@@ -818,7 +831,7 @@ public sealed class DocumentAnalyzerTests
             text.IndexOf(".Trim", StringComparison.Ordinal) + 2)) ??
             throw new InvalidOperationException("Trim method hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(builder.Value).Contains("$builder: StringBuilder");
         await Assert.That(append.Value).Contains("StringBuilder Append(");
         await Assert.That(value.Value).Contains("$value: string");
@@ -858,7 +871,7 @@ public sealed class DocumentAnalyzerTests
             "file:///bound-script.ps1") ??
             throw new InvalidOperationException("ListOnly definition was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(server.Value).Contains("$Server: string");
         await Assert.That(auditOnly.Value).Contains("$AuditOnly: switch");
         await Assert.That(listOnly.Value).Contains("$ListOnly: switch");
@@ -884,7 +897,7 @@ public sealed class DocumentAnalyzerTests
         var read = analysis.GetHover(new LspPosition(6, 2)) ??
             throw new InvalidOperationException("Read hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(assignment.Value).Contains("Name: string");
         await Assert.That(assignment.Value).Contains("Type: string");
         await Assert.That(assignment.Value).Contains("Path?: string");
@@ -903,7 +916,7 @@ public sealed class DocumentAnalyzerTests
         var hover = analysis.GetHover(new LspPosition(1, 7)) ??
             throw new InvalidOperationException("Property hover was not produced.");
 
-        await Assert.That(analysis.Diagnostics).IsEmpty();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(hover.Value).Contains("Path: string");
         await Assert.That(hover.Value).Contains("Duck-typed property");
     }

@@ -1,5 +1,6 @@
 using Pwr.Language.Binding;
 using Pwr.Language.Diagnostics;
+using Pwr.Language.Linting;
 using Pwr.Language.Runtime;
 using Pwr.Language.Semantics;
 using Pwr.Language.Semantics.Analysis;
@@ -95,6 +96,13 @@ public sealed class Compilation : IDisposable
         diagnostics.AddRange(SemanticAnalyzer.Analyze(SyntaxTree, Options));
         diagnostics.AddRange(semanticModel.Diagnostics);
         return [.. diagnostics];
+    }
+
+    /// <summary>Returns non-blocking quality diagnostics without executing the script.</summary>
+    public IReadOnlyList<LintDiagnostic> GetLintDiagnostics(ISemanticResolver? resolver = null)
+    {
+        var semanticModel = GetSemanticModel(resolver);
+        return Linter.Analyze(this, semanticModel);
     }
 
     public void Dispose() => SyntaxTree.Dispose();

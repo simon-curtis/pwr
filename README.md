@@ -70,6 +70,21 @@ Parse a script without binding or executing it:
 dotnet run --project src/Pwr.Cli -- --parse-only <script.ps1>
 ```
 
+Lint a script without executing it (exit code `1` means a compiler error or
+lint warning was found):
+
+```powershell
+dotnet run --project src/Pwr.Cli -- --lint <script.ps1>
+```
+
+The compiler-owned linter also runs in the language server. Its stable warning
+codes are `PWR2001` (assigned variable is never read), `PWR2002` (unused
+parameter), `PWR2003` (unreachable statement), `PWR2004` (invalid or duplicate
+label declaration), `PWR2005` (invalid labelled `break`/`continue` target), and
+`PWR2006` (empty catch block). `Compilation.GetLintDiagnostics()` exposes the
+same rules to other hosts. Lint warnings never block normal compilation or
+execution unless the CLI is explicitly invoked with `--lint`.
+
 Publish the ReadyToRun CLI, then compare process startup plus parser latency
 against `pwsh` on the same script. Both sides parse and never execute it:
 

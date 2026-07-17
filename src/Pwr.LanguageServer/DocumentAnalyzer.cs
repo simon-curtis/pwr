@@ -1,4 +1,5 @@
 using Pwr.Language;
+using Pwr.Language.Linting;
 using Pwr.Language.Semantics;
 using Pwr.Language.Syntax;
 using Pwr.Language.Text;
@@ -96,6 +97,7 @@ public static class DocumentAnalyzer
         using var compilation = Compilation.CreateScript(source, options);
         var semanticModel = compilation.GetSemanticModel(new LanguageServerSemanticResolver());
         var diagnostics = CreateDiagnostics(source, compilation.GetDiagnostics(semanticModel)).ToList();
+        diagnostics.AddRange(CreateLintDiagnostics(source, Linter.Analyze(compilation, semanticModel)));
         var compilerOccurrences = semanticModel.Occurrences
             .Where(occurrence => occurrence.ScopeDepth == 0 &&
                 occurrence.Symbol.Kind is not (SemanticSymbolKind.Function or SemanticSymbolKind.Parameter))
@@ -176,6 +178,29 @@ public static class DocumentAnalyzer
                 Severity: 1,
                 Source: "pwr",
                 Code: "PWR0001",
+                diagnostic.Message);
+        }
+
+        return diagnostics;
+    }
+
+    private static LspDiagnostic[] CreateLintDiagnostics(
+        SourceText source,
+        IReadOnlyList<LintDiagnostic> lintDiagnostics)
+    {
+        var diagnostics = new LspDiagnostic[lintDiagnostics.Count];
+        for (var index = 0; index < diagnostics.Length; index++)
+        {
+            var diagnostic = lintDiagnostics[index];
+            var start = source.GetLspPosition(diagnostic.Span.Start);
+            var end = source.GetLspPosition(diagnostic.Span.End);
+            diagnostics[index] = new LspDiagnostic(
+                new LspRange(
+                    new LspPosition(start.Line, start.Column),
+                    new LspPosition(end.Line, end.Column)),
+                diagnostic.Severity == LintSeverity.Error ? 1 : 2,
+                "pwr",
+                diagnostic.Id,
                 diagnostic.Message);
         }
 

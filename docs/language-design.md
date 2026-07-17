@@ -123,6 +123,12 @@ outside a loop without preventing later statements from binding. Labelled loops
 and labelled `break`/`continue` are first-class recoverable syntax; validating
 label targets belongs to the data-flow/linter pass.
 
+The compiler-owned linter validates those targets and reports unused variables
+and parameters, unreachable statements, invalid or duplicate labels, and empty
+catch blocks. It is execution-free, returns stable `PWR2xxx` rule identifiers
+through `Compilation.GetLintDiagnostics()`, and is shared by the CLI and
+language server. These warnings do not participate in binding or evaluation.
+
 Loop control flow uses the same lazy graph. A loop condition has true and false
 successors, ordinary body exits and `continue` form back edges to the condition,
 and `break` targets the post-loop block. Nested loops use the innermost loop's

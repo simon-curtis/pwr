@@ -1,6 +1,7 @@
 using System.Globalization;
 using Pwr.Language;
 using Pwr.Language.Diagnostics;
+using Pwr.Language.Linting;
 using Pwr.Language.Runtime;
 using Pwr.Language.Syntax;
 using Pwr.Language.Text;
@@ -17,11 +18,12 @@ static int Run(string[] args)
 
     var typed = args.Contains("--typed", StringComparer.Ordinal);
     var parseOnly = args.Contains("--parse-only", StringComparer.Ordinal);
+    var lint = args.Contains("--lint", StringComparer.Ordinal);
     var filteredArgs = args
-        .Where(argument => argument is not ("--typed" or "--parse-only"))
+        .Where(argument => argument is not ("--typed" or "--parse-only" or "--lint"))
         .ToArray();
 
-    if (filteredArgs.Length == 0)
+    if (filteredArgs.Length == 0 && !lint)
     {
         return RunRepl(typed ? LanguageOptions.Typed : LanguageOptions.PowerShell);
     }
@@ -51,12 +53,35 @@ static int Run(string[] args)
     }
 
     var options = typed ? LanguageOptions.Typed : LanguageOptions.PowerShell;
+    if (lint)
+    {
+        return Lint(source, options);
+    }
     if (parseOnly)
     {
         return Parse(source, options);
     }
 
     return Evaluate(source, options, new EvaluationSession());
+}
+
+static int Lint(SourceText source, LanguageOptions options)
+{
+    using var compilation = Compilation.CreateScript(source, options);
+    var semanticModel = compilation.GetSemanticModel();
+    var compilerDiagnostics = compilation.GetDiagnostics(semanticModel);
+    foreach (var diagnostic in compilerDiagnostics)
+    {
+        PrintDiagnostic(source, diagnostic);
+    }
+
+    var lintDiagnostics = Linter.Analyze(compilation, semanticModel);
+    foreach (var diagnostic in lintDiagnostics)
+    {
+        PrintLintDiagnostic(source, diagnostic);
+    }
+
+    return compilerDiagnostics.Count == 0 && lintDiagnostics.Count == 0 ? 0 : 1;
 }
 
 static int Parse(SourceText source, LanguageOptions options)
@@ -126,6 +151,15 @@ static void PrintDiagnostic(SourceText source, Diagnostic diagnostic)
     Console.Error.WriteLine($"{location}: error PWR0001: {diagnostic.Message}");
 }
 
+static void PrintLintDiagnostic(SourceText source, LintDiagnostic diagnostic)
+{
+    var position = source.GetLinePosition(diagnostic.Span.Start);
+    var location = source.FilePath is null
+        ? $"({position.Line},{position.Column})"
+        : $"{source.FilePath}({position.Line},{position.Column})";
+    Console.Error.WriteLine($"{location}: warning {diagnostic.Id}: {diagnostic.Message}");
+}
+
 static void PrintHelp()
 {
     Console.WriteLine("""
@@ -139,6 +173,7 @@ static void PrintHelp()
         Options:
           --typed                    Enable typed PWR extensions
           --parse-only               Parse and validate without executing
+          --lint                     Check without executing; fail on errors or lint warnings
           -h, --help                 Show help
 
         Files ending in .pwr enable typed mode automatically.
