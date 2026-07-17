@@ -936,6 +936,29 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_ElseIfVariableHover_AccumulatesObservedProperties()
+    {
+        const string text = """
+            $cfg = Get-Content -Raw -LiteralPath $cfgPath | ConvertFrom-Json
+            if ($cfg.Audits) {
+                foreach ($a in $cfg.Audits) { $a }
+            }
+            elseif ($cfg.DataComparisonDateTime) {
+                $cfg
+            }
+            """;
+        var source = SourceText.From(text);
+        var offset = text.IndexOf("$cfg.DataComparisonDateTime", StringComparison.Ordinal);
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///audits.ps1", text);
+        var hover = analysis.GetHover(ToLspPosition(source, offset + 2)) ??
+            throw new InvalidOperationException("Configuration hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
+        await Assert.That(hover.Value).Contains("$cfg: @{ Audits: any; DataComparisonDateTime: any }");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_DuckTypedVariableMember_HasPropertyContext()
     {
         const string text = "$step = @{ Name = 'Run'; Path = Join-Path $PSScriptRoot 'Run.ps1' }\n$step.Path";

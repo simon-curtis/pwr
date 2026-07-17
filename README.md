@@ -153,6 +153,10 @@ model across the parsed top-level executable slice. A reassignment can therefore
 change a variable's
 type for that occurrence and subsequent reads. User-defined PowerShell
 functions also show an inferred return-type inlay hint after the function name.
+Variables assigned an `any` result accumulate duck-typed properties as they are
+read. Observations carry across sibling `if`/`elseif` conditions, so hovering a
+JSON-derived variable shows every property observed up to and including the
+current condition.
 Functions with no success-stream output are shown as returning `void`; output
 whose type cannot be established remains `any` and does not add a noisy hint.
 Hovering a named argument at a user-defined function call shows the declared

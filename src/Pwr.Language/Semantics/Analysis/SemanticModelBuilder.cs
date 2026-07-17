@@ -17,6 +17,10 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FunctionBinding> _functions =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TypeSymbol> _observedVariableShapes =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _shapeObservationCandidates =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly DiagnosticBag _diagnostics = new();
     private readonly Dictionary<SemanticSymbol, FunctionDeclarationSyntax> _controlFlowSources =
         new(ReferenceEqualityComparer.Instance);
@@ -549,6 +553,10 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
     private void BindAssignment(AssignmentStatementSyntax assignment)
     {
         var assignedType = BindExpression(assignment.Expression);
+        if (assignedType.Name.Equals(TypeSymbol.Any.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            _shapeObservationCandidates.Add(assignment.Variable.Text);
+        }
         if (_variables.TryGetValue(assignment.Variable.Text, out var state))
         {
             if (assignedType != TypeSymbol.Error)
@@ -678,7 +686,14 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
 
     private TypeSymbol BindInvocation(InvocationExpressionSyntax expression)
     {
-        _ = BindExpression(expression.Expression);
+        if (expression.Expression is MemberAccessExpressionSyntax member)
+        {
+            _types[member] = BindMember(member, observeProperty: false);
+        }
+        else
+        {
+            _ = BindExpression(expression.Expression);
+        }
         foreach (var argument in expression.Arguments) _ = BindExpression(argument);
         return TypeSymbol.Any;
     }
@@ -707,6 +722,11 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         var valueType = BindExpression(expression.Expression);
         if (expression.Target is VariableExpressionSyntax variable)
         {
+            if (valueType.Name.Equals(TypeSymbol.Any.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                _shapeObservationCandidates.Add(variable.Variable.Text);
+            }
+
             if (!_variables.TryGetValue(variable.Variable.Text, out var state))
             {
                 var symbol = new SemanticSymbol(variable.Variable.Text, SemanticSymbolKind.Variable,
@@ -745,6 +765,12 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
     {
         if (_variables.TryGetValue(variable.Variable.Text, out var state))
         {
+            if (state.FlowType == TypeSymbol.Any &&
+                _observedVariableShapes.TryGetValue(variable.Variable.Text, out var observedShape))
+            {
+                state.FlowType = observedShape;
+            }
+
             Record(variable, state.FlowType, state.Symbol);
             Record(variable.Variable, state.FlowType, state.Symbol);
             AddOccurrence(
@@ -1023,8 +1049,16 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         }
     }
 
-    private TypeSymbol BindMember(MemberAccessExpressionSyntax member)
+    private TypeSymbol BindMember(MemberAccessExpressionSyntax member) =>
+        BindMember(member, observeProperty: true);
+
+    private TypeSymbol BindMember(MemberAccessExpressionSyntax member, bool observeProperty)
     {
+        if (observeProperty && member.Expression is VariableExpressionSyntax variable)
+        {
+            ObserveVariableProperty(variable.Variable.Text, member.Member.Text);
+        }
+
         var receiver = BindExpression(member.Expression);
         var structuralProperty = receiver.Properties?.FirstOrDefault(property =>
             property.Name.Equals(member.Member.Text, StringComparison.OrdinalIgnoreCase));
@@ -1067,6 +1101,37 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         }
 
         return result;
+    }
+
+    private void ObserveVariableProperty(string variableName, string propertyName)
+    {
+        if (!_shapeObservationCandidates.Contains(variableName)) return;
+        if (!_variables.TryGetValue(variableName, out var state)) return;
+
+        var current = state.FlowType;
+
+        if ((current != TypeSymbol.Any && current.Properties is null) ||
+            current.Properties?.Any(property =>
+                property.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            return;
+        }
+
+        var properties = (current.Properties ??
+                _observedVariableShapes.GetValueOrDefault(variableName)?.Properties ?? [])
+            .ToList();
+        if (!properties.Any(property =>
+            property.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase)))
+        {
+            properties.Add(new TypePropertySymbol(propertyName, TypeSymbol.Any, IsOptional: false));
+        }
+
+        var observedShape = CreateStructuralType(properties);
+        _observedVariableShapes[variableName] = observedShape;
+        if (state.FlowType == TypeSymbol.Any || state.FlowType.Properties is not null)
+        {
+            state.FlowType = observedShape;
+        }
     }
 
     private TypeSymbol BindArray(ArrayExpressionSyntax array)
