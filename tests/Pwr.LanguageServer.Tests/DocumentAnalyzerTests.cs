@@ -908,6 +908,34 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_ConditionalArrayAppend_RemainsTypedAtFollowingIf()
+    {
+        const string text = """
+            $Audits = @()
+            if ($cfg.Audits) {
+                foreach ($a in $cfg.Audits) {
+                    $Audits += @{ FinancialYear = [string]$a.FinancialYear }
+                }
+            }
+            elseif ($cfg.DataComparisonDateTime) {
+                $Audits += @{ FinancialYear = [string]$cfg.FinancialYear }
+            }
+            if ($Audits.Count -eq 0) {
+                throw 'No audits configured.'
+            }
+            """;
+        var source = SourceText.From(text);
+        var readOffset = text.LastIndexOf("$Audits.Count", StringComparison.Ordinal);
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///audits.ps1", text);
+        var hover = analysis.GetHover(ToLspPosition(source, readOffset + 2)) ??
+            throw new InvalidOperationException("Audits hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
+        await Assert.That(hover.Value).Contains("$Audits: @{ FinancialYear: string }[]");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_DuckTypedVariableMember_HasPropertyContext()
     {
         const string text = "$step = @{ Name = 'Run'; Path = Join-Path $PSScriptRoot 'Run.ps1' }\n$step.Path";

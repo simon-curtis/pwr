@@ -27,6 +27,39 @@ public sealed class LinterTests
     }
 
     [Test]
+    public async Task RecoveredInlineIfUsesDoNotProduceUnusedVariableWarnings()
+    {
+        using var compilation = Compilation.CreateScript(
+            "$RebuildSteps = @(1, 2); " +
+            "$rebuild = if ($SkipRestore) { @($RebuildSteps) } else { $RebuildSteps }",
+            LanguageOptions.PowerShell);
+
+        var diagnostics = compilation.GetLintDiagnostics();
+
+        await Assert.That(diagnostics.Any(diagnostic =>
+            diagnostic.Id == "PWR2001" && diagnostic.Message.Contains("$RebuildSteps",
+                StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
+    public async Task ExpandableStringUsesDoNotProduceUnusedVariableWarnings()
+    {
+        using var compilation = Compilation.CreateScript(
+            "$name = 'PWR'; \"Hello $name\"", LanguageOptions.PowerShell);
+
+        await Assert.That(compilation.GetLintDiagnostics()).IsEmpty();
+    }
+
+    [Test]
+    public async Task PreferenceVariableAssignmentsAreRuntimeUses()
+    {
+        using var compilation = Compilation.CreateScript(
+            "$ErrorActionPreference = 'Stop'", LanguageOptions.PowerShell);
+
+        await Assert.That(compilation.GetLintDiagnostics()).IsEmpty();
+    }
+
+    [Test]
     public async Task ReportsEveryUnreachableStatement()
     {
         using var compilation = Compilation.CreateScript(

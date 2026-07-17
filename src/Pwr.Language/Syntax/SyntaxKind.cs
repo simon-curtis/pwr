@@ -112,6 +112,7 @@ public enum SyntaxKind
     NameExpression,
     UnaryExpression,
     BinaryExpression,
+    CommaExpression,
     ParenthesizedExpression,
     CommandExpression,
     MemberAccessExpression,

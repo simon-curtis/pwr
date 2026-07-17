@@ -15,3 +15,16 @@ public sealed class BinaryExpressionSyntax(
     public SyntaxToken OperatorToken { get; } = operatorToken;
     public ExpressionSyntax Right { get; } = right;
 }
+
+public sealed class CommaExpressionSyntax(
+    IReadOnlyList<ExpressionSyntax> elements,
+    IReadOnlyList<SyntaxToken> commaTokens) : ExpressionSyntax
+{
+    public override SyntaxKind Kind => SyntaxKind.CommaExpression;
+
+    public override TextSpan Span => TextSpan.FromBounds(Elements[0].Span.Start, Elements[^1].Span.End);
+
+    public IReadOnlyList<ExpressionSyntax> Elements { get; } = elements;
+
+    public IReadOnlyList<SyntaxToken> CommaTokens { get; } = commaTokens;
+}

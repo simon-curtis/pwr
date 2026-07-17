@@ -3,6 +3,17 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>pwr</AssemblyName>
     <RootNamespace>Pwr.Cli</RootNamespace>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>pwr</ToolCommandName>
+    <PackageId>Pwr.Cli</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Simon Curtis</Authors>
+    <Description>A performance-first PowerShell-compatible command-line interface and language runtime.</Description>
+    <PackageTags>powershell;cli;language;interpreter;dotnet-tool</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/simon-curtis/pwr</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
   <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
     <PublishReadyToRun>true</PublishReadyToRun>
@@ -10,5 +21,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Pwr.Language\Pwr.Language.csproj" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

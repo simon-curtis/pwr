@@ -1,5 +1,7 @@
 using Pwr.Language.Semantics;
+using Pwr.Language.Syntax;
 using Pwr.Language.Syntax.Expressions;
+using Pwr.Language.Syntax.Lexing;
 using Pwr.Language.Syntax.Statements;
 
 namespace Pwr.Language.Linting;
@@ -7,6 +9,28 @@ namespace Pwr.Language.Linting;
 /// <summary>Runs the complete set of compiler-owned, execution-free lint rules.</summary>
 public static class Linter
 {
+    private static readonly HashSet<string> PreferenceVariables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "$ConfirmPreference",
+        "$DebugPreference",
+        "$ErrorActionPreference",
+        "$ErrorView",
+        "$FormatEnumerationLimit",
+        "$InformationPreference",
+        "$MaximumHistoryCount",
+        "$OutputEncoding",
+        "$ProgressPreference",
+        "$PSDefaultParameterValues",
+        "$PSEmailServer",
+        "$PSModuleAutoLoadingPreference",
+        "$PSSessionApplicationName",
+        "$PSSessionConfigurationName",
+        "$PSSessionOption",
+        "$VerbosePreference",
+        "$WarningPreference",
+        "$WhatIfPreference",
+    };
+
     public static IReadOnlyList<LintDiagnostic> Analyze(Compilation compilation) =>
         Analyze(compilation, compilation.GetSemanticModel());
 
@@ -18,7 +42,7 @@ public static class Linter
         ArgumentNullException.ThrowIfNull(semanticModel);
 
         var diagnostics = new List<LintDiagnostic>();
-        AddUnusedSymbolDiagnostics(semanticModel, diagnostics);
+        AddUnusedSymbolDiagnostics(compilation, semanticModel, diagnostics);
         var analyzer = new SyntaxAnalyzer(diagnostics);
         analyzer.Analyze(compilation.SyntaxTree.Root.Statements);
         return diagnostics
@@ -28,9 +52,11 @@ public static class Linter
     }
 
     private static void AddUnusedSymbolDiagnostics(
+        Compilation compilation,
         SemanticModel semanticModel,
         List<LintDiagnostic> diagnostics)
     {
+        var lexicalReads = GetLexicalReads(compilation, semanticModel);
         foreach (var group in semanticModel.Occurrences
             .Where(occurrence => occurrence.Symbol.DeclarationSpan is not null &&
                 occurrence.Symbol.Kind is SemanticSymbolKind.Variable or SemanticSymbolKind.Parameter)
@@ -40,8 +66,10 @@ public static class Linter
         {
             var declaration = group.FirstOrDefault(occurrence =>
                 occurrence.Role == SemanticOccurrenceRole.Declaration);
-            if (declaration is null || group.Any(occurrence =>
-                occurrence.Role is SemanticOccurrenceRole.Read or SemanticOccurrenceRole.Argument))
+            if (declaration is null || PreferenceVariables.Contains(declaration.Symbol.Name) ||
+                lexicalReads.Contains(declaration.Symbol.Name) ||
+                group.Any(occurrence => occurrence.Role is
+                    SemanticOccurrenceRole.Read or SemanticOccurrenceRole.Argument))
             {
                 continue;
             }
@@ -55,6 +83,102 @@ public static class Linter
                 isParameter
                     ? $"Parameter '{symbol.Name}' is never used."
                     : $"Variable '{symbol.Name}' is assigned but never used."));
+        }
+    }
+
+    private static HashSet<string> GetLexicalReads(
+        Compilation compilation,
+        SemanticModel semanticModel)
+    {
+        var nonReadSpans = semanticModel.Occurrences
+            .Where(occurrence => occurrence.Role is
+                SemanticOccurrenceRole.Declaration or SemanticOccurrenceRole.Write)
+            .Select(occurrence => occurrence.Span)
+            .ToHashSet();
+        var reads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var source = compilation.SyntaxTree.Text;
+        var lexer = new Lexer(source, compilation.Options);
+        LexedToken? pendingVariable = null;
+        while (true)
+        {
+            var token = lexer.Lex();
+            if (pendingVariable is { } variable)
+            {
+                if (!IsAssignmentOperator(token.Kind))
+                {
+                    reads.Add(source.GetText(variable.Span));
+                }
+                pendingVariable = null;
+            }
+
+            if (token.Kind == SyntaxKind.VariableToken && !nonReadSpans.Contains(token.Span))
+            {
+                pendingVariable = token;
+            }
+            else if (token.Kind == SyntaxKind.StringToken)
+            {
+                AddExpandableStringReads(source.GetText(token.Span), reads);
+            }
+
+            if (token.Kind == SyntaxKind.EndOfFileToken)
+            {
+                break;
+            }
+        }
+
+        return reads;
+    }
+
+    private static bool IsAssignmentOperator(SyntaxKind kind) => kind is
+        SyntaxKind.EqualsToken or SyntaxKind.PlusEqualsToken or SyntaxKind.MinusEqualsToken or
+        SyntaxKind.StarEqualsToken or SyntaxKind.SlashEqualsToken;
+
+    private static void AddExpandableStringReads(string text, HashSet<string> reads)
+    {
+        if (text.Length < 3 || text[0] != '"')
+        {
+            return;
+        }
+
+        for (var index = 1; index < text.Length - 1; index++)
+        {
+            if (text[index] != '$')
+            {
+                continue;
+            }
+
+            var escapeCount = 0;
+            for (var before = index - 1; before >= 0 && text[before] == '`'; before--)
+            {
+                escapeCount++;
+            }
+            if (escapeCount % 2 != 0)
+            {
+                continue;
+            }
+
+            if (index + 2 < text.Length && text[index + 1] == '{')
+            {
+                var close = text.IndexOf('}', index + 2);
+                if (close > index + 2)
+                {
+                    reads.Add('$' + text[(index + 2)..close]);
+                    index = close;
+                }
+                continue;
+            }
+
+            var end = index + 1;
+            while (end < text.Length - 1 &&
+                (char.IsLetterOrDigit(text[end]) || text[end] is '_' or ':' or '?'))
+            {
+                end++;
+            }
+            if (end > index + 1)
+            {
+                reads.Add(text[index..end]);
+                index = end - 1;
+            }
         }
     }
 
@@ -198,7 +322,7 @@ public static class Linter
             }
         }
 
-        private void ValidateLabel(Syntax.SyntaxToken? label, bool continueOnly)
+        private void ValidateLabel(SyntaxToken? label, bool continueOnly)
         {
             if (label is null)
             {
@@ -249,6 +373,9 @@ public static class Linter
                 case BinaryExpressionSyntax binary:
                     AnalyzeExpression(binary.Left);
                     AnalyzeExpression(binary.Right);
+                    break;
+                case CommaExpressionSyntax comma:
+                    foreach (var element in comma.Elements) AnalyzeExpression(element);
                     break;
                 case ArrayExpressionSyntax array:
                     foreach (var item in array.Elements) AnalyzeExpression(item);

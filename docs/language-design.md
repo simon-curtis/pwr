@@ -146,6 +146,15 @@ Script attributes such as `[CmdletBinding()]` and parameter attributes such as
 Attribute names and argument expressions remain directly queryable, while a
 parameter retains its ordered attribute list and optional type constraint.
 
+Core CLR types, arrays, and PowerShell-style generic names resolve in the
+compiler without requiring a host-specific semantic resolver. Script-block
+parameter blocks may be followed by a same-line statement, and the format
+operator retains comma-separated arguments as one expression. These forms are
+therefore available consistently to the CLI, linter, and language server.
+
+Assignments to PowerShell preference variables are observable runtime
+configuration and are excluded from the unused-variable lint rule.
+
 These are folders and namespaces inside one assembly for now. They should
 become separate assemblies only if profiling or independent consumers justify
 the boundary.

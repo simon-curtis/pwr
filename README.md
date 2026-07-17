@@ -85,6 +85,29 @@ label declaration), `PWR2005` (invalid labelled `break`/`continue` target), and
 same rules to other hosts. Lint warnings never block normal compilation or
 execution unless the CLI is explicitly invoked with `--lint`.
 
+## Install as a .NET tool
+
+PWR requires the .NET 10 runtime. Install the published tool globally from
+NuGet with:
+
+```powershell
+dotnet tool install --global Pwr.Cli
+pwr --help
+```
+
+Update or remove it with `dotnet tool update --global Pwr.Cli` and
+`dotnet tool uninstall --global Pwr.Cli` respectively.
+
+To build and test the tool package locally:
+
+```powershell
+dotnet pack src/Pwr.Cli -c Release -o artifacts/packages
+dotnet tool install --global Pwr.Cli --add-source artifacts/packages
+```
+
+For a repository-local installation, create a tool manifest and omit
+`--global` from the install command. Run that installation with `dotnet pwr`.
+
 Publish the ReadyToRun CLI, then compare process startup plus parser latency
 against `pwsh` on the same script. Both sides parse and never execute it:
 

@@ -7,6 +7,28 @@ namespace Pwr.Language.Tests;
 public sealed class ParserCompletenessTests
 {
     [Test]
+    public async Task ScriptBlockParamBlockAllowsFollowingStatementWithoutSeparator()
+    {
+        const string source =
+            "$conn.add_InfoMessage([System.EventHandler] { param($s, $e) Write-Host $e })";
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).IsEmpty();
+    }
+
+    [Test]
+    public async Task FormatOperatorAcceptsCommaSeparatedArguments()
+    {
+        const string source =
+            "$plan.Add(@{ Label = (\"{0} [FY {1}]\" -f $name, $year) })";
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).IsEmpty();
+    }
+
+    [Test]
     public async Task Parse_RemainingControlFlow_UsesFirstClassNodes()
     {
         const string source = """

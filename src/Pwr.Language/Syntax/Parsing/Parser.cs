@@ -74,13 +74,15 @@ internal sealed class Parser : IDisposable
         while (Current.Kind != SyntaxKind.EndOfFileToken && Current.Kind != closeKind)
         {
             var startPosition = _position;
-            statements.Add(ParseStatement());
+            var statement = ParseStatement();
+            statements.Add(statement);
             if (startPosition == _position)
             {
                 NextRawToken();
             }
 
-            if (!IsSeparator(Current.Kind) && Current.Kind != SyntaxKind.EndOfFileToken && Current.Kind != closeKind)
+            if (statement is not ParamBlockSyntax &&
+                !IsSeparator(Current.Kind) && Current.Kind != SyntaxKind.EndOfFileToken && Current.Kind != closeKind)
             {
                 _diagnostics.Report(Current.Span, $"Expected a statement separator, found '{GetText(Current)}'.");
                 NextRawToken();
@@ -770,6 +772,17 @@ internal sealed class Parser : IDisposable
 
             var operatorToken = NextToken();
             var right = ParseExpression(precedence);
+            if (operatorToken.Kind == SyntaxKind.FormatToken && Current.Kind == SyntaxKind.CommaToken)
+            {
+                var elements = new List<ExpressionSyntax> { right };
+                var commas = new List<SyntaxToken>();
+                while (Current.Kind == SyntaxKind.CommaToken)
+                {
+                    commas.Add(NextToken());
+                    elements.Add(ParseExpression(precedence));
+                }
+                right = new CommaExpressionSyntax(elements, commas);
+            }
             left = new BinaryExpressionSyntax(left, operatorToken, right);
         }
 

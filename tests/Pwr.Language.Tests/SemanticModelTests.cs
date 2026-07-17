@@ -8,6 +8,24 @@ namespace Pwr.Language.Tests;
 public sealed class SemanticModelTests
 {
     [Test]
+    public async Task CoreClrAndGenericTypesResolveWithoutAHost()
+    {
+        const string source =
+            "param([System.Text.StringBuilder]$Builder, [System.Collections.Generic.List[string]]$Items)";
+        using var compilation = Compilation.CreateScript(source);
+
+        var model = compilation.GetSemanticModel();
+
+        await Assert.That(compilation.GetDiagnostics(model)).IsEmpty();
+        await Assert.That(model.Occurrences.Any(occurrence =>
+            occurrence.Symbol.Name == "$Builder" &&
+            occurrence.Type.ClrType == typeof(System.Text.StringBuilder))).IsTrue();
+        await Assert.That(model.Occurrences.Any(occurrence =>
+            occurrence.Symbol.Name == "$Items" &&
+            occurrence.Type.ClrType == typeof(List<string>))).IsTrue();
+    }
+
+    [Test]
     public async Task MissingExpression_RecoversAtNextStatementAndRetainsSemantics()
     {
         const string source = "$result =\n$output = 40 + 2\n$output";
@@ -374,6 +392,46 @@ public sealed class SemanticModelTests
         await Assert.That(model.Variables["$value"]).IsEqualTo(TypeSymbol.Any);
         await Assert.That(model.Occurrences.Last(occurrence =>
             occurrence.Symbol.Name == "$value").Type).IsEqualTo(TypeSymbol.Any);
+    }
+
+    [Test]
+    public async Task ConditionalArrayAppend_PreservesStructuralElementType()
+    {
+        const string source = """
+            $Audits = @()
+            if ($cfg.Audits) {
+                foreach ($a in $cfg.Audits) {
+                    $Audits += @{
+                        DataComparisonDateTime = [string]$a.DataComparisonDateTime
+                        FinancialYear = [string]$a.FinancialYear
+                        SubmissionDate = [string]$a.SubmissionDate
+                    }
+                }
+            }
+            elseif ($cfg.DataComparisonDateTime) {
+                $Audits += @{
+                    DataComparisonDateTime = [string]$cfg.DataComparisonDateTime
+                    FinancialYear = [string]$cfg.FinancialYear
+                    SubmissionDate = [string]$cfg.SubmissionDate
+                }
+            }
+            if ($Audits.Count -eq 0) {
+                throw 'No audits configured.'
+            }
+            """;
+        using var compilation = Compilation.CreateScript(source);
+
+        var model = compilation.GetSemanticModel();
+        var audits = model.Variables["$Audits"];
+        var properties = audits.ElementType?.Properties ??
+            throw new InvalidOperationException("Audits did not retain a structural array element type.");
+
+        await Assert.That(compilation.GetDiagnostics(model)).IsEmpty();
+        await Assert.That(audits.ElementType).IsNotNull();
+        await Assert.That(properties.Select(property => property.Name))
+            .IsEquivalentTo(["DataComparisonDateTime", "FinancialYear", "SubmissionDate"]);
+        await Assert.That(properties.All(property => property.Type == TypeSymbol.String))
+            .IsTrue();
     }
 
     [Test]

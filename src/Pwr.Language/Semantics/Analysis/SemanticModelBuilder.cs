@@ -303,14 +303,35 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             var symbol = incoming.TryGetValue(name, out var existing)
                 ? existing.Symbol
                 : present[0]!.Symbol;
-            var type = present.Length == branches.Count &&
-                present.All(state => state!.FlowType == present[0]!.FlowType)
-                    ? present[0]!.FlowType
-                    : TypeSymbol.Any;
+            var type = present.Length == branches.Count
+                ? MergeBranchTypes(present.Select(state => state!.FlowType).ToArray())
+                : TypeSymbol.Any;
             result.Add(name, new VariableState(symbol, type));
         }
 
         return result;
+    }
+
+    private static TypeSymbol MergeBranchTypes(TypeSymbol[] types)
+    {
+        if (types.All(type => type == types[0]))
+        {
+            return types[0];
+        }
+
+        if (types.All(type => type.ElementType is not null))
+        {
+            var concreteElements = types
+                .Select(type => type.ElementType!)
+                .Where(type => type != TypeSymbol.Any)
+                .ToArray();
+            var elementType = concreteElements.Length == 0
+                ? TypeSymbol.Any
+                : MergeElementTypes(concreteElements);
+            return new TypeSymbol($"{elementType.Name}[]", typeof(object[]), ElementType: elementType);
+        }
+
+        return TypeSymbol.Any;
     }
 
     private void DeclareFunctions(IReadOnlyList<StatementSyntax> statements)
@@ -532,7 +553,10 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         {
             if (assignedType != TypeSymbol.Error)
             {
-                state.FlowType = assignedType;
+                state.FlowType = GetAssignmentType(
+                    assignment.EqualsToken.Kind,
+                    state.FlowType,
+                    assignedType);
             }
         }
         else
@@ -558,6 +582,22 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                 : SemanticOccurrenceRole.Write);
     }
 
+    private static TypeSymbol GetAssignmentType(
+        SyntaxKind operatorKind,
+        TypeSymbol currentType,
+        TypeSymbol valueType)
+    {
+        if (operatorKind != SyntaxKind.PlusEqualsToken || currentType.ElementType is null)
+        {
+            return valueType;
+        }
+
+        var elementType = currentType.ElementType == TypeSymbol.Any
+            ? valueType
+            : MergeElementTypes([currentType.ElementType, valueType]);
+        return new TypeSymbol($"{elementType.Name}[]", typeof(object[]), ElementType: elementType);
+    }
+
     private TypeSymbol BindExpression(ExpressionSyntax expression)
     {
         var type = expression switch
@@ -569,6 +609,7 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             ParenthesizedExpressionSyntax parenthesized => BindExpression(parenthesized.Expression),
             UnaryExpressionSyntax unary => BindUnary(unary),
             BinaryExpressionSyntax binary => BindBinary(binary),
+            CommaExpressionSyntax comma => BindComma(comma),
             CommandExpressionSyntax command => BindCommand(command),
             MemberAccessExpressionSyntax member => BindMember(member),
             ArrayExpressionSyntax array => BindArray(array),
@@ -675,7 +716,10 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             }
             else if (valueType != TypeSymbol.Error)
             {
-                state.FlowType = valueType;
+                state.FlowType = GetAssignmentType(
+                    expression.OperatorToken.Kind,
+                    state.FlowType,
+                    valueType);
             }
             Record(variable, state.FlowType, state.Symbol);
             Record(variable.Variable, state.FlowType, state.Symbol);
@@ -830,6 +874,17 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             binary.OperatorToken.Span,
             $"Operator '{binary.OperatorToken.Text}' is not defined for '{left.Name}' and '{right.Name}'.");
         return TypeSymbol.Error;
+    }
+
+    private TypeSymbol BindComma(CommaExpressionSyntax comma)
+    {
+        var elementTypes = new TypeSymbol[comma.Elements.Count];
+        for (var index = 0; index < elementTypes.Length; index++)
+        {
+            elementTypes[index] = BindExpression(comma.Elements[index]);
+        }
+        var elementType = MergeElementTypes(elementTypes);
+        return new TypeSymbol($"{elementType.Name}[]", typeof(object[]), ElementType: elementType);
     }
 
     private TypeSymbol BindCommand(CommandExpressionSyntax command)
