@@ -45,10 +45,13 @@ and proposed type-system direction.
 
 ## Current executable slice
 
-The scaffold currently executes integer, Boolean, null, and string literals;
-variables and assignment; typed declarations; arithmetic; comments; and
-parenthesized expressions. Commands, pipelines, member access, and the broader
-PowerShell grammar are subsequent compatibility slices.
+The interpreter currently executes integer, Boolean, null, and string literals;
+variables and assignment; typed declarations; arithmetic; arrays and
+hashtables; branches; `while`/`foreach` loops; loop control; returns; comments;
+and parenthesized expressions. The compiler also exposes a recoverable bound
+tree for functions and resolved calls through `Compilation.GetBoundProgram()`.
+Command execution, pipelines, and the broader PowerShell grammar are subsequent
+compatibility slices.
 
 ```powershell
 dotnet build Pwr.slnx

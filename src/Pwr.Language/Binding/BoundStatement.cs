@@ -1,3 +1,3 @@
 namespace Pwr.Language.Binding;
 
-internal abstract class BoundStatement : BoundNode;
+public abstract class BoundStatement : BoundNode;

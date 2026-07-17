@@ -42,7 +42,9 @@ public sealed class Compilation : IDisposable
         diagnostics.AddRange(SyntaxTree.Diagnostics);
         diagnostics.AddRange(SemanticAnalyzer.Analyze(SyntaxTree, Options));
 
-        var binder = new Binder(session);
+        var semanticModel = GetSemanticModel();
+        diagnostics.AddRange(semanticModel.Diagnostics);
+        var binder = new Binder(semanticModel, session);
         var program = binder.Bind(SyntaxTree.Root.Statements);
         diagnostics.AddRange(program.Diagnostics);
         if (diagnostics.Count != 0)
@@ -63,6 +65,16 @@ public sealed class Compilation : IDisposable
     {
         var builder = new SemanticModelBuilder(resolver);
         return builder.Build(SyntaxTree);
+    }
+
+    /// <summary>
+    /// Binds the script to a typed, syntax-independent tree. Error nodes retain
+    /// the surrounding structure when parsing or symbol resolution fails.
+    /// </summary>
+    public BoundProgram GetBoundProgram(ISemanticResolver? resolver = null)
+    {
+        var semanticModel = GetSemanticModel(resolver);
+        return new Binder(semanticModel).Bind(SyntaxTree.Root.Statements);
     }
 
     /// <summary>

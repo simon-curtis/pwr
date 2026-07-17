@@ -59,6 +59,13 @@ semantic model retains source relationships for the language server, linter,
 and refactoring tools. Lowering and execution consume the compact bound tree
 only after blocking diagnostics have been checked.
 
+`Compilation.GetBoundProgram()` exposes this tree to compiler consumers. Bound
+expressions carry their flow-resolved type, references share their resolved
+`SemanticSymbol`, and literals, variables, assignments, calls, member access,
+collections, blocks, functions, branches, loops, loop control, and returns have
+dedicated nodes. Missing or unsupported syntax becomes an explicit error node,
+so later valid statements remain available to analysis and lowering.
+
 Parser recovery inserts zero-width missing syntax instead of consuming the
 start of a following statement. For example, `$result =` produces a missing
 expression, while a following `$output = 40 + 2` remains an independent,

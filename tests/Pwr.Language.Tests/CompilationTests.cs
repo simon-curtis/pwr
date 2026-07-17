@@ -5,6 +5,37 @@ namespace Pwr.Language.Tests;
 public sealed class CompilationTests
 {
     [Test]
+    public async Task Evaluate_FunctionCall_UsesBoundDeclarationAndReturn()
+    {
+        const string source = """
+            Get-Double 21
+            function Get-Double([int]$value) { return $value * 2 }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).Count().IsEqualTo(0);
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_BranchAndLoop_ExecuteBoundControlFlow()
+    {
+        const string source = """
+            $result = 0
+            if ($true) {
+                foreach ($item in @(1, 2, 3)) { $result = $item }
+            }
+            $result
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).Count().IsEqualTo(0);
+        await Assert.That(result.Value).IsEqualTo(3L);
+    }
+
+    [Test]
     public async Task Evaluate_CommandMemberExpression_ReturnsDiagnosticsWithoutThrowing()
     {
         const string source = """
