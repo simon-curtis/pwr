@@ -20,6 +20,11 @@ internal readonly record struct PowerShellTypedParameter(
     int TypeLength,
     PowerShellAnalysisToken Variable);
 
+internal readonly record struct PowerShellScopedParameter(
+    PowerShellAnalysisToken Variable,
+    int ScopeStart,
+    int ScopeEnd);
+
 internal readonly record struct PowerShellNamedArgument(
     int Start,
     int Length,
@@ -96,6 +101,69 @@ internal sealed class PowerShellAnalysisParser
 
     public IEnumerable<PowerShellAnalysisToken> Variables =>
         _tokens.Where(token => token.Kind == PowerShellAnalysisTokenKind.Variable);
+
+    public IEnumerable<PowerShellScopedParameter> ParseScopedParameters()
+    {
+        var braces = new Stack<int>();
+        for (var index = 0; index + 1 < _tokens.Count; index++)
+        {
+            if (_tokens[index].Kind == PowerShellAnalysisTokenKind.OpenBrace)
+            {
+                braces.Push(index);
+                continue;
+            }
+
+            if (_tokens[index].Kind == PowerShellAnalysisTokenKind.CloseBrace)
+            {
+                if (braces.Count > 0) braces.Pop();
+                continue;
+            }
+
+            if (!IsWord(index, "param") ||
+                _tokens[index + 1].Kind != PowerShellAnalysisTokenKind.OpenParenthesis)
+            {
+                continue;
+            }
+
+            var closeParenthesis = FindClosingToken(
+                index + 1,
+                PowerShellAnalysisTokenKind.OpenParenthesis,
+                PowerShellAnalysisTokenKind.CloseParenthesis);
+            if (closeParenthesis < 0) continue;
+
+            var scopeStart = 0;
+            var scopeEnd = _text.Length;
+            if (braces.TryPeek(out var openBrace))
+            {
+                var closeBrace = FindClosingToken(
+                    openBrace,
+                    PowerShellAnalysisTokenKind.OpenBrace,
+                    PowerShellAnalysisTokenKind.CloseBrace);
+                scopeStart = _tokens[openBrace].Start;
+                scopeEnd = closeBrace < 0 ? _text.Length : _tokens[closeBrace].End;
+            }
+
+            var expectingParameter = true;
+            var nestedParentheses = 0;
+            for (var cursor = index + 2; cursor < closeParenthesis; cursor++)
+            {
+                var token = _tokens[cursor];
+                if (token.Kind == PowerShellAnalysisTokenKind.OpenParenthesis) nestedParentheses++;
+                else if (token.Kind == PowerShellAnalysisTokenKind.CloseParenthesis) nestedParentheses--;
+                else if (token.Kind == PowerShellAnalysisTokenKind.Comma && nestedParentheses == 0)
+                {
+                    expectingParameter = true;
+                }
+                else if (token.Kind == PowerShellAnalysisTokenKind.Variable && expectingParameter)
+                {
+                    yield return new PowerShellScopedParameter(token, scopeStart, scopeEnd);
+                    expectingParameter = false;
+                }
+            }
+
+            index = closeParenthesis;
+        }
+    }
 
     public IEnumerable<PowerShellFunctionHeader> ParseFunctionHeaders()
     {

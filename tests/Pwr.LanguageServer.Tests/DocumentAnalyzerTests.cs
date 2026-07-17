@@ -90,6 +90,20 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnonymousHandlerParameters_AreDeclaredWithinScriptBlock()
+    {
+        const string text = "$conn.add_InfoMessage([System.Data.SqlClient.SqlInfoMessageEventHandler] " +
+            "{ param($s, $e) Write-Host \"      $($e.Message)\" -ForegroundColor DarkGray })\n$s = 42\n$e = 43";
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///handler.ps1", text);
+
+        await Assert.That(analysis.Diagnostics.Any(diagnostic =>
+            diagnostic.Code == "PWR1003" &&
+            (diagnostic.Message.Contains("$s", StringComparison.OrdinalIgnoreCase) ||
+             diagnostic.Message.Contains("$e", StringComparison.OrdinalIgnoreCase)))).IsFalse();
+    }
+
+    [Test]
     public async Task AnalyzeDocument_TypedFunction_InfersParametersMembersLoopAndReturnType()
     {
         const string text = """

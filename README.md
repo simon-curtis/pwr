@@ -151,6 +151,8 @@ Variable reads before a declaration or assignment produce `PWR1003`; later
 assignments do not leak inferred types or completion items backward.
 Calls to user-defined functions produce `PWR1004` when a named argument's
 statically known type is incompatible with the parameter's declared type.
+Untyped `param(...)` declarations inside anonymous script blocks establish a
+local parameter scope for variable diagnostics, including event handlers.
 
 Variable hover and inlay hints use the compiler-owned, recoverable semantic
 model across the parsed top-level executable slice. A reassignment can therefore

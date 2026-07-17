@@ -164,6 +164,15 @@ public static class DocumentAnalyzer
         List<LspDiagnostic> diagnostics)
     {
         var text = source.GetText(new TextSpan(0, source.Length));
+        var scopedParameters = parser.ParseScopedParameters()
+            .Select(parameter => new
+            {
+                Name = text.Substring(parameter.Variable.Start, parameter.Variable.Length),
+                DeclarationStart = parameter.Variable.Start,
+                parameter.ScopeStart,
+                parameter.ScopeEnd,
+            })
+            .ToArray();
         foreach (var variable in parser.Variables)
         {
             var byteStart = System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(0, variable.Start));
@@ -174,6 +183,15 @@ public static class DocumentAnalyzer
                 new LspPosition(start.Line, start.Column),
                 new LspPosition(end.Line, end.Column));
             var name = text.Substring(variable.Start, variable.Length);
+            if (scopedParameters.Any(parameter =>
+                parameter.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                variable.Start >= parameter.DeclarationStart &&
+                variable.Start >= parameter.ScopeStart &&
+                variable.End <= parameter.ScopeEnd))
+            {
+                continue;
+            }
+
             var firstDefinition = occurrences
                 .Where(occurrence => occurrence.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
                 .Select(occurrence => occurrence.DefinitionRange?.Start)
