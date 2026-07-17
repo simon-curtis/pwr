@@ -1,8 +1,6 @@
 using Pwr.Language;
 using Pwr.Language.Semantics;
 using Pwr.Language.Syntax;
-using Pwr.Language.Syntax.Expressions;
-using Pwr.Language.Syntax.Statements;
 using Pwr.Language.Text;
 
 namespace Pwr.LanguageServer;
@@ -95,49 +93,40 @@ public static class DocumentAnalyzer
     {
         var source = SourceText.From(text, uri);
         var options = IsTypedDocument(uri) ? LanguageOptions.Typed : LanguageOptions.PowerShell;
-        using var syntaxTree = SyntaxTree.Parse(source, options);
-        var diagnostics = CreateDiagnostics(source, syntaxTree).ToList();
-        var occurrences = new List<SymbolOccurrence>();
+        using var compilation = Compilation.CreateScript(source, options);
+        var semanticModel = compilation.GetSemanticModel(new LanguageServerSemanticResolver());
+        var diagnostics = CreateDiagnostics(source, compilation.GetDiagnostics(semanticModel)).ToList();
+        var compilerOccurrences = semanticModel.Occurrences
+            .Where(occurrence => occurrence.ScopeDepth == 0 &&
+                occurrence.Symbol.Kind is not (SemanticSymbolKind.Function or SemanticSymbolKind.Parameter))
+            .ToArray();
+        var occurrences = compilerOccurrences
+            .Select(occurrence => CreateOccurrence(occurrence, source))
+            .ToList();
         var hints = new List<LspInlayHint>();
-        var variables = new Dictionary<string, TypeSymbol>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var statement in syntaxTree.Root.Statements)
+        foreach (var occurrence in compilerOccurrences)
         {
-            switch (statement)
+            if ((occurrence.Role == SemanticOccurrenceRole.Write ||
+                 occurrence.Role == SemanticOccurrenceRole.Declaration && occurrence.Symbol.Type == TypeSymbol.Any) &&
+                occurrence.Type != TypeSymbol.Any && occurrence.Type != TypeSymbol.Null &&
+                occurrence.Type != TypeSymbol.Error)
             {
-                case LetStatementSyntax declaration:
-                    _ = InferExpression(declaration.Initializer, variables, occurrences, source);
-                    var declaredType = TypeSymbol.Lookup(declaration.Type.Text) ?? TypeSymbol.Any;
-                    variables[declaration.Variable.Text] = declaredType;
-                    occurrences.Add(CreateOccurrence(declaration.Variable, declaredType, source));
-                    break;
-                case AssignmentStatementSyntax assignment:
-                    var assignedType = InferExpression(assignment.Expression, variables, occurrences, source);
-                    if (assignedType is null)
-                    {
-                        variables.TryGetValue(assignment.Variable.Text, out assignedType);
-                    }
-
-                    assignedType ??= TypeSymbol.Any;
-                    variables[assignment.Variable.Text] = assignedType;
-                    occurrences.Add(CreateOccurrence(assignment.Variable, assignedType, source));
-                    if (assignedType != TypeSymbol.Any && assignedType != TypeSymbol.Null)
-                    {
-                        var hintPosition = source.GetLspPosition(assignment.Variable.Span.End);
-                        hints.Add(new LspInlayHint(
-                            new LspPosition(hintPosition.Line, hintPosition.Column),
-                            $": {assignedType.Name}",
-                            Kind: 1));
-                    }
-                    break;
-                case ExpressionStatementSyntax expression:
-                    _ = InferExpression(expression.Expression, variables, occurrences, source);
-                    break;
+                var hintPosition = source.GetLspPosition(occurrence.Span.End);
+                hints.Add(new LspInlayHint(
+                    new LspPosition(hintPosition.Line, hintPosition.Column),
+                    $": {occurrence.Type.Name}",
+                    Kind: 1));
             }
         }
 
+        var variables = new Dictionary<string, TypeSymbol>(semanticModel.Variables, StringComparer.OrdinalIgnoreCase);
+
         AddAutomaticVariableOccurrences(source, occurrences);
-        AddBuiltInCommandOccurrences(source, occurrences);
+        var compilerCommandStarts = compilerOccurrences
+            .Where(occurrence => occurrence.Symbol.Kind == SemanticSymbolKind.Command)
+            .Select(occurrence => occurrence.Span.Start)
+            .ToHashSet();
+        AddBuiltInCommandOccurrences(source, occurrences, compilerCommandStarts);
         var powerShellParser = new PowerShellAnalysisParser(source.GetText(new TextSpan(0, source.Length)));
         var indexedHashtableShapes = new Dictionary<string, TypeSymbol>(StringComparer.OrdinalIgnoreCase);
         PowerShellHashtableAnalyzer.AddOccurrences(source, powerShellParser, indexedHashtableShapes, occurrences);
@@ -168,12 +157,14 @@ public static class DocumentAnalyzer
             message);
     }
 
-    private static LspDiagnostic[] CreateDiagnostics(SourceText source, SyntaxTree syntaxTree)
+    private static LspDiagnostic[] CreateDiagnostics(
+        SourceText source,
+        IReadOnlyList<Pwr.Language.Diagnostics.Diagnostic> compilerDiagnostics)
     {
-        var diagnostics = new LspDiagnostic[syntaxTree.Diagnostics.Count];
+        var diagnostics = new LspDiagnostic[compilerDiagnostics.Count];
         for (var index = 0; index < diagnostics.Length; index++)
         {
-            var diagnostic = syntaxTree.Diagnostics[index];
+            var diagnostic = compilerDiagnostics[index];
             var start = source.GetLspPosition(diagnostic.Span.Start);
             var end = source.GetLspPosition(diagnostic.Span.End);
             diagnostics[index] = new LspDiagnostic(
@@ -189,275 +180,45 @@ public static class DocumentAnalyzer
         return diagnostics;
     }
 
-    private static TypeSymbol? InferExpression(
-        ExpressionSyntax expression,
-        IReadOnlyDictionary<string, TypeSymbol> variables,
-        List<SymbolOccurrence> occurrences,
-        SourceText source) => expression switch
-        {
-            LiteralExpressionSyntax literal => literal.Value switch
-            {
-                long => TypeSymbol.Int,
-                bool => TypeSymbol.Bool,
-                string => TypeSymbol.String,
-                null => TypeSymbol.Null,
-                _ => TypeSymbol.Any,
-            },
-            VariableExpressionSyntax variable => InferVariable(variable, variables, occurrences, source),
-            ParenthesizedExpressionSyntax parenthesized =>
-                InferExpression(parenthesized.Expression, variables, occurrences, source),
-            UnaryExpressionSyntax unary => InferUnary(unary, variables, occurrences, source),
-            BinaryExpressionSyntax binary => InferBinary(binary, variables, occurrences, source),
-            CommandExpressionSyntax command => InferCommand(command, variables, occurrences, source),
-            MemberAccessExpressionSyntax member => InferMemberAccess(member, variables, occurrences, source),
-            ArrayExpressionSyntax array => InferArray(array, variables, occurrences, source),
-            HashtableExpressionSyntax hashtable => InferHashtable(hashtable, variables, occurrences, source),
-            _ => null,
-        };
-
-    private static TypeSymbol InferArray(
-        ArrayExpressionSyntax expression,
-        IReadOnlyDictionary<string, TypeSymbol> variables,
-        List<SymbolOccurrence> occurrences,
-        SourceText source)
-    {
-        var elementTypes = expression.Elements
-            .Select(element => InferExpression(element, variables, occurrences, source) ?? TypeSymbol.Any)
-            .ToArray();
-        var elementType = MergeElementTypes(elementTypes);
-        return new TypeSymbol($"{elementType.Name}[]", typeof(object[]), ElementType: elementType);
-    }
-
-    private static TypeSymbol InferHashtable(
-        HashtableExpressionSyntax expression,
-        IReadOnlyDictionary<string, TypeSymbol> variables,
-        List<SymbolOccurrence> occurrences,
-        SourceText source)
-    {
-        if (expression.Entries.Count == 0)
-        {
-            return TypeSymbol.Hashtable;
-        }
-
-        var properties = new List<TypePropertySymbol>(expression.Entries.Count);
-        foreach (var entry in expression.Entries)
-        {
-            var name = DecodeHashtableKey(entry.Key.Text);
-            var type = InferExpression(entry.Value, variables, occurrences, source) ?? TypeSymbol.Any;
-            properties.Add(new TypePropertySymbol(name, type, IsOptional: false));
-        }
-
-        return CreateStructuralType(properties);
-    }
-
-    private static TypeSymbol MergeElementTypes(TypeSymbol[] types)
-    {
-        if (types.Length == 0)
-        {
-            return TypeSymbol.Any;
-        }
-
-        if (types.All(type => type.Properties is not null))
-        {
-            var names = types
-                .SelectMany(type => type.Properties!)
-                .Select(property => property.Name)
-                .Distinct(StringComparer.OrdinalIgnoreCase);
-            var properties = new List<TypePropertySymbol>();
-            foreach (var name in names)
-            {
-                var matches = types
-                    .Select(type => type.Properties!.FirstOrDefault(
-                        property => property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-                    .ToArray();
-                var present = matches.Where(property => property is not null).ToArray();
-                var propertyType = present.Select(property => property!.Type).Distinct().Count() == 1
-                    ? present[0]!.Type
-                    : TypeSymbol.Any;
-                properties.Add(new TypePropertySymbol(name, propertyType, present.Length != types.Length));
-            }
-
-            return CreateStructuralType(properties);
-        }
-
-        return types.Distinct().Count() == 1 ? types[0] : TypeSymbol.Any;
-    }
-
-    private static TypeSymbol CreateStructuralType(IReadOnlyList<TypePropertySymbol> properties)
-    {
-        var members = string.Join("; ", properties.Select(property =>
-            $"{property.Name}{(property.IsOptional ? "?" : string.Empty)}: {property.Type.Name}"));
-        return new TypeSymbol($"@{{ {members} }}", typeof(object), properties);
-    }
-
-    private static string DecodeHashtableKey(string text) =>
-        text.Length >= 2 && text[0] is '\'' or '"' ? text[1..^1] : text;
-
-    private static TypeSymbol InferVariable(
-        VariableExpressionSyntax expression,
-        IReadOnlyDictionary<string, TypeSymbol> variables,
-        List<SymbolOccurrence> occurrences,
-        SourceText source)
-    {
-        if (variables.TryGetValue(expression.Variable.Text, out var knownType))
-        {
-            occurrences.Add(CreateOccurrence(expression.Variable, knownType, source));
-            return knownType;
-        }
-
-        if (AutomaticVariableCatalog.TryGet(expression.Variable.Text, out var automaticVariable))
-        {
-            occurrences.Add(CreateOccurrence(expression.Variable, automaticVariable, source));
-            return automaticVariable.InferenceType;
-        }
-
-        occurrences.Add(CreateOccurrence(expression.Variable, TypeSymbol.Any, source));
-        return TypeSymbol.Any;
-    }
-
-    private static TypeSymbol? InferUnary(
-        UnaryExpressionSyntax expression,
-        IReadOnlyDictionary<string, TypeSymbol> variables,
-        List<SymbolOccurrence> occurrences,
-        SourceText source)
-    {
-        var operand = InferExpression(expression.Operand, variables, occurrences, source);
-        return operand == TypeSymbol.Int ? TypeSymbol.Int : null;
-    }
-
-    private static TypeSymbol? InferBinary(
-        BinaryExpressionSyntax expression,
-        IReadOnlyDictionary<string, TypeSymbol> variables,
-        List<SymbolOccurrence> occurrences,
-        SourceText source)
-    {
-        var left = InferExpression(expression.Left, variables, occurrences, source);
-        var right = InferExpression(expression.Right, variables, occurrences, source);
-        if (left == TypeSymbol.Int && right == TypeSymbol.Int)
-        {
-            return TypeSymbol.Int;
-        }
-
-        return left == TypeSymbol.String && right == TypeSymbol.String &&
-            expression.OperatorToken.Kind == SyntaxKind.PlusToken
-            ? TypeSymbol.String
-            : null;
-    }
-
-    private static TypeSymbol InferCommand(
-        CommandExpressionSyntax expression,
-        IReadOnlyDictionary<string, TypeSymbol> variables,
-        List<SymbolOccurrence> occurrences,
-        SourceText source)
-    {
-        foreach (var argument in expression.Arguments)
-        {
-            _ = InferExpression(argument, variables, occurrences, source);
-        }
-
-        if (expression.Command.Text.Equals("Get-ChildItem", StringComparison.OrdinalIgnoreCase))
-        {
-            if (HasCommandParameter(expression, "File")) return TypeSymbol.FileInfo;
-            if (HasCommandParameter(expression, "Directory")) return TypeSymbol.DirectoryInfo;
-        }
-
-        return BuiltInCommandCatalog.TryGet(expression.Command.Text, out var command)
-            ? command.InferenceType
-            : TypeSymbol.Any;
-    }
-
-    private static bool HasCommandParameter(CommandExpressionSyntax expression, string name) =>
-        expression.Arguments.OfType<NameExpressionSyntax>().Any(argument =>
-            argument.Identifier.Text.Equals($"-{name}", StringComparison.OrdinalIgnoreCase));
-
-    private static TypeSymbol InferMemberAccess(
-        MemberAccessExpressionSyntax expression,
-        IReadOnlyDictionary<string, TypeSymbol> variables,
-        List<SymbolOccurrence> occurrences,
-        SourceText source)
-    {
-        var inferredReceiver = InferExpression(expression.Expression, variables, occurrences, source);
-        var structuralProperty = inferredReceiver?.Properties?.FirstOrDefault(property =>
-            property.Name.Equals(expression.Member.Text, StringComparison.OrdinalIgnoreCase));
-        if (structuralProperty is not null)
-        {
-            occurrences.Add(CreateStructuralMemberOccurrence(expression, inferredReceiver!, structuralProperty, source));
-            return structuralProperty.Type;
-        }
-
-        var receiverType = GetExpressionDisplayType(expression.Expression);
-        var member = expression.Member.Text;
-        if (receiverType is not null && BuiltInMemberCatalog.TryGet(receiverType, member, out var definition))
-        {
-            occurrences.Add(CreateMemberOccurrence(expression, definition, source));
-            return definition.InferenceType;
-        }
-
-        return (receiverType, member.ToLowerInvariant()) switch
-        {
-            ("PathInfo", "path" or "providerpath") => TypeSymbol.String,
-            ("FileInfo" or "DirectoryInfo", "name" or "fullname" or "extension") => TypeSymbol.String,
-            (_, "count" or "length") => TypeSymbol.Int,
-            _ => TypeSymbol.Any,
-        };
-    }
-
-    private static SymbolOccurrence CreateStructuralMemberOccurrence(
-        MemberAccessExpressionSyntax expression,
-        TypeSymbol receiver,
-        TypePropertySymbol property,
-        SourceText source)
-    {
-        var span = TextSpan.FromBounds(expression.DotToken.Span.Start, expression.Member.Span.End);
-        var start = source.GetLspPosition(span.Start);
-        var end = source.GetLspPosition(span.End);
-        var optional = property.IsOptional ? " (optional)" : string.Empty;
-        return new SymbolOccurrence(
-            $".{property.Name}",
-            property.Type.Name,
-            new LspRange(new LspPosition(start.Line, start.Column), new LspPosition(end.Line, end.Column)),
-            $"Duck-typed property{optional} inferred from `{receiver.Name}`.",
-            "Property",
-            receiver.Name,
-            $"{property.Name}{(property.IsOptional ? "?" : string.Empty)}: {property.Type.Name}");
-    }
-
-    private static string? GetExpressionDisplayType(ExpressionSyntax expression) => expression switch
-    {
-        ParenthesizedExpressionSyntax parenthesized => GetExpressionDisplayType(parenthesized.Expression),
-        CommandExpressionSyntax command when BuiltInCommandCatalog.TryGet(command.Command.Text, out var definition) =>
-            definition.OutputType,
-        MemberAccessExpressionSyntax member => member.Member.Text.ToLowerInvariant() switch
-        {
-            "path" or "providerpath" or "name" or "fullname" or "extension" => "string",
-            "count" or "length" => "int",
-            _ => "object",
-        },
-        _ => null,
-    };
-
-    private static SymbolOccurrence CreateMemberOccurrence(
-        MemberAccessExpressionSyntax expression,
-        BuiltInMemberDefinition definition,
-        SourceText source)
-    {
-        var span = TextSpan.FromBounds(expression.DotToken.Span.Start, expression.Member.Span.End);
-        var start = source.GetLspPosition(span.Start);
-        var end = source.GetLspPosition(span.End);
-        return new SymbolOccurrence(
-            string.Concat(".", expression.Member.Text),
-            definition.DisplayType,
-            new LspRange(
-                new LspPosition(start.Line, start.Column),
-                new LspPosition(end.Line, end.Column)),
-            definition.Description,
-            "Property",
-            definition.ReceiverType,
-            definition.Signature);
-    }
-
     private static SymbolOccurrence CreateOccurrence(SyntaxToken token, TypeSymbol type, SourceText source)
         => CreateOccurrence(token.Text, token.Span, type.Name, description: null, source);
+
+    private static SymbolOccurrence CreateOccurrence(
+        SemanticOccurrence occurrence,
+        SourceText source)
+    {
+        var symbol = occurrence.Symbol;
+        var typeName = symbol.Kind == SemanticSymbolKind.Variable && symbol.DeclarationSpan is not null
+            ? occurrence.Type.Name
+            : symbol.DisplayType;
+        var kind = symbol.DisplayKind ?? symbol.Kind switch
+        {
+            SemanticSymbolKind.Command => "Cmdlet",
+            SemanticSymbolKind.Property => "Property",
+            SemanticSymbolKind.Method => "Method",
+            SemanticSymbolKind.Parameter => "Parameter",
+            _ => null,
+        };
+        return kind is null
+            ? CreateOccurrence(
+                symbol.Name,
+                occurrence.Span,
+                typeName,
+                symbol.Description,
+                source,
+                symbol.DeclarationSpan)
+            : CreateRichOccurrence(
+                symbol.Name,
+                occurrence.Span,
+                typeName,
+                symbol.Description,
+                kind,
+                symbol.Module ?? "PWR",
+                symbol.Signature ?? symbol.Name,
+                source,
+                symbol.DeclarationSpan,
+                symbol.DescriptionProvider);
+    }
 
     internal static SymbolOccurrence CreateOccurrence(
         SyntaxToken token,
@@ -854,7 +615,8 @@ public static class DocumentAnalyzer
 
     private static void AddBuiltInCommandOccurrences(
         SourceText source,
-        List<SymbolOccurrence> occurrences)
+        List<SymbolOccurrence> occurrences,
+        HashSet<int> compilerCommandStarts)
     {
         var text = source.AsUtf8Span();
         var expectsCommand = true;
@@ -1003,7 +765,11 @@ public static class DocumentAnalyzer
             var unqualifiedName = token[(token.LastIndexOf('\\') + 1)..];
             if (expectsCommand && BuiltInCommandCatalog.TryGet(unqualifiedName, out var command))
             {
-                occurrences.Add(CreateCommandOccurrence(token, span, command, source));
+                if (!compilerCommandStarts.Contains(span.Start))
+                {
+                    occurrences.Add(CreateCommandOccurrence(token, span, command, source));
+                }
+
                 AddBuiltInCommandParameterOccurrences(source, text, span.End, command, occurrences);
             }
 

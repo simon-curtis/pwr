@@ -1,6 +1,7 @@
 using Pwr.Language.Binding;
 using Pwr.Language.Diagnostics;
 using Pwr.Language.Runtime;
+using Pwr.Language.Semantics;
 using Pwr.Language.Semantics.Analysis;
 using Pwr.Language.Syntax;
 using Pwr.Language.Text;
@@ -51,6 +52,37 @@ public sealed class Compilation : IDisposable
 
         var interpreter = new Interpreter(program, session);
         return new EvaluationResult(interpreter.Evaluate(), []);
+    }
+
+    /// <summary>
+    /// Creates a recoverable semantic model for this compilation. Environment-
+    /// specific command, member, and automatic-variable symbols can be supplied
+    /// by the host without moving semantic inference out of the compiler.
+    /// </summary>
+    public SemanticModel GetSemanticModel(ISemanticResolver? resolver = null)
+    {
+        var builder = new SemanticModelBuilder(resolver);
+        return builder.Build(SyntaxTree);
+    }
+
+    /// <summary>
+    /// Returns syntax, language-mode, and binding diagnostics without executing
+    /// the script.
+    /// </summary>
+    public IReadOnlyList<Diagnostic> GetDiagnostics(ISemanticResolver? resolver = null)
+        => GetDiagnostics(GetSemanticModel(resolver));
+
+    /// <summary>
+    /// Returns diagnostics using an already-created model, avoiding duplicate
+    /// binding for latency-sensitive hosts.
+    /// </summary>
+    public IReadOnlyList<Diagnostic> GetDiagnostics(SemanticModel semanticModel)
+    {
+        var diagnostics = new DiagnosticBag();
+        diagnostics.AddRange(SyntaxTree.Diagnostics);
+        diagnostics.AddRange(SemanticAnalyzer.Analyze(SyntaxTree, Options));
+        diagnostics.AddRange(semanticModel.Diagnostics);
+        return [.. diagnostics];
     }
 
     public void Dispose() => SyntaxTree.Dispose();

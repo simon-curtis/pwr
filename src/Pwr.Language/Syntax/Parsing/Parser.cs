@@ -63,20 +63,24 @@ internal sealed class Parser : IDisposable
 
     public CompilationUnitSyntax ParseCompilationUnit()
     {
+        var statements = ParseStatementList(closeKind: null);
+        return new CompilationUnitSyntax(statements, MatchToken(SyntaxKind.EndOfFileToken));
+    }
+
+    private List<StatementSyntax> ParseStatementList(SyntaxKind? closeKind)
+    {
         var statements = new List<StatementSyntax>();
         SkipSeparators();
-
-        while (Current.Kind != SyntaxKind.EndOfFileToken)
+        while (Current.Kind != SyntaxKind.EndOfFileToken && Current.Kind != closeKind)
         {
             var startPosition = _position;
             statements.Add(ParseStatement());
-
             if (startPosition == _position)
             {
                 NextRawToken();
             }
 
-            if (!IsSeparator(Current.Kind) && Current.Kind != SyntaxKind.EndOfFileToken)
+            if (!IsSeparator(Current.Kind) && Current.Kind != SyntaxKind.EndOfFileToken && Current.Kind != closeKind)
             {
                 _diagnostics.Report(Current.Span, $"Expected a statement separator, found '{GetText(Current)}'.");
                 NextRawToken();
@@ -85,24 +89,66 @@ internal sealed class Parser : IDisposable
             SkipSeparators();
         }
 
-        return new CompilationUnitSyntax(statements, MatchToken(SyntaxKind.EndOfFileToken));
+        return statements;
     }
 
     private StatementSyntax ParseStatement()
     {
+        if (Current.Kind == SyntaxKind.FunctionKeyword)
+        {
+            return ParseFunctionDeclaration();
+        }
+
+        if (Current.Kind == SyntaxKind.ParamKeyword)
+        {
+            return ParseParamBlock();
+        }
+
+        if (Current.Kind == SyntaxKind.ReturnKeyword && CanParseReturnStatement())
+        {
+            return ParseReturnStatement();
+        }
+
+        if (Current.Kind == SyntaxKind.IfKeyword && CanParseIfStatement())
+        {
+            return ParseIfStatement();
+        }
+
+        if (Current.Kind == SyntaxKind.WhileKeyword && CanParseParenthesizedBody())
+        {
+            return ParseWhileStatement();
+        }
+
+        if (Current.Kind == SyntaxKind.ForEachKeyword && CanParseForEachStatement())
+        {
+            return ParseForEachStatement();
+        }
+
+        if (Current.Kind == SyntaxKind.BreakKeyword && IsExpressionBoundary(Peek(1).Kind))
+        {
+            return new BreakStatementSyntax(NextToken());
+        }
+
+        if (Current.Kind == SyntaxKind.ContinueKeyword && IsExpressionBoundary(Peek(1).Kind))
+        {
+            return new ContinueStatementSyntax(NextToken());
+        }
+
         if (Current.Kind == SyntaxKind.LetKeyword)
         {
             return ParseLetStatement();
         }
 
         if (Current.Kind == SyntaxKind.VariableToken && Peek(1).Kind == SyntaxKind.EqualsToken &&
-            (IsSimpleExpressionStatement(offset: 2) || IsCommandExpressionStatement(offset: 2) ||
+            (IsExpressionBoundary(Peek(2).Kind) || IsSimpleExpressionStatement(offset: 2) ||
+             IsCommandExpressionStatement(offset: 2) ||
              Peek(2).Kind is SyntaxKind.AtParenthesisToken or SyntaxKind.AtBraceToken))
         {
             return ParseAssignmentStatement();
         }
 
-        if (IsSimpleExpressionStatement(offset: 0) || IsMemberExpressionStatement())
+        if (IsSimpleExpressionStatement(offset: 0) || IsCommandExpressionStatement(offset: 0) ||
+            IsMemberExpressionStatement())
         {
             return new ExpressionStatementSyntax(ParseExpression());
         }
@@ -112,9 +158,278 @@ internal sealed class Parser : IDisposable
             : ParseGenericStatement();
     }
 
+    private bool CanParseReturnStatement() =>
+        IsExpressionBoundary(Peek(1).Kind) ||
+        IsSimpleExpressionStatement(offset: 1) ||
+        IsCommandExpressionStatement(offset: 1) ||
+        Peek(1).Kind is SyntaxKind.AtParenthesisToken or SyntaxKind.AtBraceToken;
+
+    private ReturnStatementSyntax ParseReturnStatement()
+    {
+        var returnKeyword = MatchToken(SyntaxKind.ReturnKeyword);
+        var expression = IsExpressionBoundary(Current.Kind) ? null : ParseExpression();
+        return new ReturnStatementSyntax(returnKeyword, expression);
+    }
+
+    private bool CanParseIfStatement()
+        => CanParseParenthesizedBody();
+
+    private bool CanParseParenthesizedBody()
+    {
+        if (Peek(1).Kind != SyntaxKind.OpenParenthesisToken)
+        {
+            return false;
+        }
+
+        var depth = 0;
+        for (var offset = 1; ; offset++)
+        {
+            var kind = Peek(offset).Kind;
+            if (kind == SyntaxKind.EndOfFileToken)
+            {
+                return depth > 0;
+            }
+
+            if (kind == SyntaxKind.OpenBraceToken && depth > 0)
+            {
+                return true;
+            }
+
+            if (kind is SyntaxKind.OpenBracketToken or SyntaxKind.CloseBracketToken or
+                SyntaxKind.ColonColonToken or SyntaxKind.PipeToken or SyntaxKind.AtBraceToken)
+            {
+                return false;
+            }
+
+            if (kind == SyntaxKind.OpenParenthesisToken)
+            {
+                depth++;
+            }
+            else if (kind == SyntaxKind.CloseParenthesisToken && --depth == 0)
+            {
+                return true;
+            }
+        }
+    }
+
+    private bool CanParseForEachStatement() =>
+        Peek(1).Kind == SyntaxKind.OpenParenthesisToken &&
+        Peek(2).Kind == SyntaxKind.VariableToken &&
+        Peek(3).Kind == SyntaxKind.InKeyword &&
+        CanParseParenthesizedBody();
+
+    private WhileStatementSyntax ParseWhileStatement()
+    {
+        var keyword = MatchToken(SyntaxKind.WhileKeyword);
+        var openParenthesis = MatchToken(SyntaxKind.OpenParenthesisToken);
+        var condition = ParseExpression();
+        var closeParenthesis = MatchToken(SyntaxKind.CloseParenthesisToken);
+        SkipSeparators();
+        return new WhileStatementSyntax(
+            keyword,
+            openParenthesis,
+            condition,
+            closeParenthesis,
+            ParseBlockStatement());
+    }
+
+    private ForEachStatementSyntax ParseForEachStatement()
+    {
+        var keyword = MatchToken(SyntaxKind.ForEachKeyword);
+        var openParenthesis = MatchToken(SyntaxKind.OpenParenthesisToken);
+        var variable = MatchToken(SyntaxKind.VariableToken);
+        var inKeyword = MatchToken(SyntaxKind.InKeyword);
+        var collection = ParseExpression();
+        var closeParenthesis = MatchToken(SyntaxKind.CloseParenthesisToken);
+        SkipSeparators();
+        return new ForEachStatementSyntax(
+            keyword,
+            openParenthesis,
+            variable,
+            inKeyword,
+            collection,
+            closeParenthesis,
+            ParseBlockStatement());
+    }
+
+    private IfStatementSyntax ParseIfStatement()
+    {
+        var clauses = new List<IfClauseSyntax> { ParseIfClause(SyntaxKind.IfKeyword) };
+        while (TrySkipToIfContinuation(SyntaxKind.ElseIfKeyword))
+        {
+            clauses.Add(ParseIfClause(SyntaxKind.ElseIfKeyword));
+        }
+
+        ElseClauseSyntax? elseClause = null;
+        if (TrySkipToIfContinuation(SyntaxKind.ElseKeyword))
+        {
+            var elseKeyword = NextToken();
+            SkipSeparators();
+            elseClause = new ElseClauseSyntax(elseKeyword, ParseBlockStatement());
+        }
+
+        return new IfStatementSyntax(clauses, elseClause);
+    }
+
+    private bool TrySkipToIfContinuation(SyntaxKind kind)
+    {
+        var savedPosition = _position;
+        SkipSeparators();
+        if (Current.Kind == kind)
+        {
+            return true;
+        }
+
+        _position = savedPosition;
+        return false;
+    }
+
+    private IfClauseSyntax ParseIfClause(SyntaxKind keywordKind)
+    {
+        var keyword = MatchToken(keywordKind);
+        var openParenthesis = MatchToken(SyntaxKind.OpenParenthesisToken);
+        var condition = ParseExpression();
+        var closeParenthesis = MatchToken(SyntaxKind.CloseParenthesisToken);
+        SkipSeparators();
+        var body = ParseBlockStatement();
+        return new IfClauseSyntax(keyword, openParenthesis, condition, closeParenthesis, body);
+    }
+
+    private FunctionDeclarationSyntax ParseFunctionDeclaration()
+    {
+        var functionKeyword = MatchToken(SyntaxKind.FunctionKeyword);
+        var name = MatchToken(SyntaxKind.IdentifierToken);
+        SyntaxToken? openParenthesis = null;
+        SyntaxToken? closeParenthesis = null;
+        var parameters = new List<ParameterSyntax>();
+        if (Current.Kind == SyntaxKind.OpenParenthesisToken)
+        {
+            openParenthesis = NextToken();
+            parameters.AddRange(ParseParameters(SyntaxKind.OpenBraceToken));
+            closeParenthesis = MatchToken(SyntaxKind.CloseParenthesisToken);
+        }
+
+        SkipSeparators();
+        var body = ParseBlockStatement();
+        return new FunctionDeclarationSyntax(
+            functionKeyword,
+            name,
+            openParenthesis,
+            parameters,
+            closeParenthesis,
+            body);
+    }
+
+    private ParamBlockSyntax ParseParamBlock()
+    {
+        var paramKeyword = MatchToken(SyntaxKind.ParamKeyword);
+        var openParenthesis = MatchToken(SyntaxKind.OpenParenthesisToken);
+        var parameters = ParseParameters(SyntaxKind.CloseBraceToken);
+        var closeParenthesis = MatchToken(SyntaxKind.CloseParenthesisToken);
+        return new ParamBlockSyntax(paramKeyword, openParenthesis, parameters, closeParenthesis);
+    }
+
+    private List<ParameterSyntax> ParseParameters(SyntaxKind recoveryKind)
+    {
+        var parameters = new List<ParameterSyntax>();
+        SkipSeparators();
+        while (Current.Kind is not (SyntaxKind.CloseParenthesisToken or SyntaxKind.EndOfFileToken) &&
+            Current.Kind != recoveryKind)
+        {
+            var startPosition = _position;
+            parameters.Add(ParseParameter());
+            if (_position == startPosition)
+            {
+                NextRawToken();
+            }
+
+            if (Current.Kind == SyntaxKind.CommaToken)
+            {
+                NextRawToken();
+            }
+            else if (!IsSeparator(Current.Kind) &&
+                Current.Kind is not (SyntaxKind.CloseParenthesisToken or SyntaxKind.EndOfFileToken) &&
+                Current.Kind != recoveryKind)
+            {
+                _diagnostics.Report(Current.Span, "Expected ',' between parameters.");
+            }
+
+            SkipSeparators();
+        }
+
+        return parameters;
+    }
+
+    private ParameterSyntax ParseParameter()
+    {
+        TypeConstraintSyntax? typeConstraint = null;
+        if (Current.Kind == SyntaxKind.OpenBracketToken)
+        {
+            var openBracket = NextToken();
+            var typeStart = Current.Span.Start;
+            var typeEnd = typeStart;
+            var nestedDepth = 0;
+            while (Current.Kind != SyntaxKind.EndOfFileToken)
+            {
+                if (Current.Kind == SyntaxKind.CloseBracketToken && nestedDepth == 0)
+                {
+                    break;
+                }
+
+                if (nestedDepth == 0 && Current.Kind is
+                    SyntaxKind.VariableToken or SyntaxKind.CommaToken or SyntaxKind.NewLineToken or
+                    SyntaxKind.CloseParenthesisToken or SyntaxKind.OpenBraceToken or SyntaxKind.CloseBraceToken)
+                {
+                    break;
+                }
+
+                var token = NextRawToken();
+                if (token.Kind == SyntaxKind.OpenBracketToken)
+                {
+                    nestedDepth++;
+                }
+                else if (token.Kind == SyntaxKind.CloseBracketToken)
+                {
+                    nestedDepth--;
+                }
+
+                typeEnd = token.Span.End;
+            }
+
+            var typeName = new SyntaxToken(
+                SyntaxKind.IdentifierToken,
+                _source,
+                TextSpan.FromBounds(typeStart, typeEnd));
+            var closeBracket = MatchToken(SyntaxKind.CloseBracketToken);
+            typeConstraint = new TypeConstraintSyntax(openBracket, typeName, closeBracket);
+        }
+
+        return new ParameterSyntax(typeConstraint, MatchToken(SyntaxKind.VariableToken));
+    }
+
+    private BlockStatementSyntax ParseBlockStatement()
+    {
+        var hasOpenBrace = Current.Kind == SyntaxKind.OpenBraceToken;
+        var openBrace = MatchToken(SyntaxKind.OpenBraceToken);
+        if (!hasOpenBrace)
+        {
+            var missingClose = new SyntaxToken(
+                SyntaxKind.CloseBraceToken,
+                _source,
+                new TextSpan(openBrace.Span.End, 0));
+            return new BlockStatementSyntax(openBrace, [], missingClose);
+        }
+
+        var statements = ParseStatementList(SyntaxKind.CloseBraceToken);
+        var closeBrace = MatchToken(SyntaxKind.CloseBraceToken);
+        return new BlockStatementSyntax(openBrace, statements, closeBrace);
+    }
+
     private GenericStatementSyntax ParseGenericStatement()
     {
-        var elements = ParseStructuralElements(stopAtStatementTerminator: true);
+        var elements = ParseStructuralElements(
+            stopAtStatementTerminator: true,
+            closeKind: SyntaxKind.CloseBraceToken);
         return new GenericStatementSyntax(elements.Span, _arena, elements.FirstGroup);
     }
 
@@ -243,6 +558,12 @@ internal sealed class Parser : IDisposable
 
     private ExpressionSyntax ParseExpression(int parentPrecedence = 0)
     {
+        if (IsExpressionBoundary(Current.Kind))
+        {
+            _diagnostics.Report(Current.Span, "Expected an expression.");
+            return new MissingExpressionSyntax(new TextSpan(Current.Span.Start, 0));
+        }
+
         if (_expressionDepth >= MaximumNestingDepth)
         {
             _diagnostics.Report(Current.Span, $"Maximum expression depth of {MaximumNestingDepth} exceeded.");
@@ -440,7 +761,23 @@ internal sealed class Parser : IDisposable
 
     private ExpressionSyntax ParseCommandArgument()
     {
-        if (Current.Kind is SyntaxKind.IdentifierToken or SyntaxKind.ParameterToken)
+        if (Current.Kind == SyntaxKind.IdentifierToken)
+        {
+            var first = NextToken();
+            var end = first.Span.End;
+            while (Current.Kind == SyntaxKind.DotToken && Peek(1).Kind == SyntaxKind.IdentifierToken)
+            {
+                NextRawToken();
+                end = NextRawToken().Span.End;
+            }
+
+            return new NameExpressionSyntax(new SyntaxToken(
+                SyntaxKind.IdentifierToken,
+                _source,
+                TextSpan.FromBounds(first.Span.Start, end)));
+        }
+
+        if (Current.Kind == SyntaxKind.ParameterToken)
         {
             return new NameExpressionSyntax(NextToken());
         }
@@ -499,6 +836,10 @@ internal sealed class Parser : IDisposable
     private static bool IsSeparator(SyntaxKind kind) =>
         kind is SyntaxKind.NewLineToken or SyntaxKind.SemicolonToken;
 
+    private static bool IsExpressionBoundary(SyntaxKind kind) =>
+        IsSeparator(kind) || kind is SyntaxKind.EndOfFileToken or
+            SyntaxKind.CloseParenthesisToken or SyntaxKind.CloseBraceToken;
+
     private static string DecodeStringLiteral(SyntaxToken token)
     {
         var text = token.Source.AsUtf8Span(token.Span);
@@ -543,7 +884,11 @@ internal sealed class Parser : IDisposable
                 SyntaxKind.NumberToken or SyntaxKind.StringToken or SyntaxKind.VariableToken or
                 SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or SyntaxKind.NullKeyword or
                 SyntaxKind.PlusToken or SyntaxKind.MinusToken or SyntaxKind.StarToken or
-                SyntaxKind.SlashToken or SyntaxKind.OpenParenthesisToken or SyntaxKind.CloseParenthesisToken))
+                SyntaxKind.SlashToken or SyntaxKind.NotToken or SyntaxKind.EqualsEqualsToken or
+                SyntaxKind.NotEqualsToken or SyntaxKind.LessToken or SyntaxKind.LessOrEqualsToken or
+                SyntaxKind.GreaterToken or SyntaxKind.GreaterOrEqualsToken or SyntaxKind.MatchToken or
+                SyntaxKind.InToken or SyntaxKind.AndToken or SyntaxKind.OrToken or
+                SyntaxKind.OpenParenthesisToken or SyntaxKind.CloseParenthesisToken))
             {
                 return false;
             }
@@ -581,7 +926,7 @@ internal sealed class Parser : IDisposable
                 }
             }
             else if (kind is not (
-                SyntaxKind.IdentifierToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
+                SyntaxKind.IdentifierToken or SyntaxKind.ParameterToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
                 SyntaxKind.NumberToken or SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or
                 SyntaxKind.NullKeyword or SyntaxKind.DotToken))
             {

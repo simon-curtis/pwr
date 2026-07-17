@@ -47,6 +47,81 @@ Source passes through five explicit layers:
 4. `Binding` resolves names and types into a compact executable bound tree.
 5. `Runtime` interprets the bound tree against an evaluation session.
 
+`Compilation.GetSemanticModel()` exposes the recoverable, source-oriented
+result of semantic analysis. It records flow-sensitive types, symbols,
+definitions, references, and binding diagnostics even when the syntax tree
+contains errors. Hosts supply environment-specific automatic variables,
+commands, and members through `ISemanticResolver`; inference remains in the
+compiler rather than in the host.
+
+The executable bound tree and semantic model have different consumers. The
+semantic model retains source relationships for the language server, linter,
+and refactoring tools. Lowering and execution consume the compact bound tree
+only after blocking diagnostics have been checked.
+
+Parser recovery inserts zero-width missing syntax instead of consuming the
+start of a following statement. For example, `$result =` produces a missing
+expression, while a following `$output = 40 + 2` remains an independent,
+successfully bound assignment.
+
+Function declarations, parameter lists, and bodies are first-class syntax.
+Function names are declared before bodies are bound, allowing forward and
+recursive calls to resolve. Each body receives a local semantic scope seeded by
+its parameters. A missing `)` before the opening `{` is inserted without
+discarding the body, and local statement recovery follows the same rules as the
+top-level parser.
+
+Both direct function parameter lists and PowerShell `param(...)` blocks use the
+same parameter syntax and binder. Type constraints seed the parameter's static
+type, including host-resolved .NET types, and malformed constraints insert a
+missing `]` at the parameter variable rather than consuming later parameters or
+body statements. Script parameter blocks seed the top-level scope; function
+parameter blocks seed only their function scope.
+
+User-function calls bind against those same parameter symbols. Named arguments
+support case-insensitive exact names and unambiguous prefixes; positional
+arguments bind in declaration order. Switch arguments do not consume a value.
+Call-site parameter occurrences point back to their declarations, while
+unknown, ambiguous, duplicate, missing-value, and excess positional arguments
+produce local diagnostics without preventing later statements from binding.
+PowerShell conversion diagnostics remain deferred until its conversion rules
+can be modelled without rejecting values that PowerShell would accept.
+
+Function output inference includes explicit `return` expressions and ordinary
+expression statements because PowerShell writes both to the success stream.
+No output produces `void`, one common output type is retained, and conflicting
+or dynamic output becomes `any`. Function bodies are bound before top-level
+executable statements, so a forward top-level call receives the inferred type.
+Outputs inside control-flow constructs not yet represented by compiler syntax
+remain conservative.
+
+`if`, `elseif`, and `else` clauses are first-class recoverable syntax. Each
+branch starts from the same incoming flow state; exhaustive branches retain a
+common resulting type, while missing or conflicting paths merge to `any`.
+Missing condition delimiters are inserted before the body without consuming
+the body or following statement.
+
+Every compiler-owned function body lazily exposes a compact `ControlFlowGraph` with
+entry, exit, condition, and ordinary blocks connected by unconditional, true,
+and false edges. Explicit returns terminate their path at the exit block. The
+graph retains syntax operations for diagnostics and later data-flow passes.
+
+`while` and `foreach` loops are also first-class recoverable syntax. A `foreach`
+collection's element type seeds the loop variable inside the body. Because both
+loops may execute zero times, body writes merge with the incoming state and
+become `any` when the paths disagree. The loop variable remains visible after
+`foreach`, matching PowerShell's scope behavior, but is conservatively `any`
+when the collection may be empty. Bare `break` and `continue` are diagnosed
+outside a loop without preventing later statements from binding. Labelled loop
+control remains structurally preserved until label binding is implemented.
+
+Loop control flow uses the same lazy graph. A loop condition has true and false
+successors, ordinary body exits and `continue` form back edges to the condition,
+and `break` targets the post-loop block. Nested loops use the innermost loop's
+targets. Traditional `for`, `do`, and `switch` forms remain structurally
+preserved until their expression and clause grammars can be represented without
+silently mis-parsing valid PowerShell.
+
 These are folders and namespaces inside one assembly for now. They should
 become separate assemblies only if profiling or independent consumers justify
 the boundary.

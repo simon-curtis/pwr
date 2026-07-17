@@ -24,7 +24,7 @@ public sealed record TypeSymbol(
     public static TypeSymbol OrderedDictionary { get; } = new(
         "OrderedDictionary",
         typeof(System.Collections.Specialized.OrderedDictionary));
-    internal static TypeSymbol Error { get; } = new("<error>", typeof(object));
+    public static TypeSymbol Error { get; } = new("<error>", typeof(object));
 
     public static TypeSymbol? Lookup(string name) => name.ToLowerInvariant() switch
     {

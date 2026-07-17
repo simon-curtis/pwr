@@ -102,8 +102,9 @@ the hashtable and function analyzers. Strings and comments are consumed as
 atomic tokens, and malformed function bodies produce a contained `PWR1002`
 structural-analysis diagnostic without disabling other language features.
 
-Variable hover and inlay hints use flow-sensitive inference across the parsed
-top-level executable slice. A reassignment can therefore change a variable's
+Variable hover and inlay hints use the compiler-owned, recoverable semantic
+model across the parsed top-level executable slice. A reassignment can therefore
+change a variable's
 type for that occurrence and subsequent reads. User-defined PowerShell
 functions also show an inferred return-type inlay hint after the function name.
 Functions with no success-stream output are shown as returning `void`; output

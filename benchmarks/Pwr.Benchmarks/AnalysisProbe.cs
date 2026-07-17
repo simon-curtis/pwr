@@ -6,7 +6,7 @@ internal static class AnalysisProbe
 {
     public static int Run(string[] args, string defaultFixture)
     {
-        var scriptPath = GetStringOption(args, "--script") ?? defaultFixture;
+        var scriptPath = Path.GetFullPath(GetStringOption(args, "--script") ?? defaultFixture);
         var iterations = GetIntOption(args, "--iterations", 1_000);
         var warmup = GetIntOption(args, "--warmup", 20);
         var text = File.ReadAllText(scriptPath);

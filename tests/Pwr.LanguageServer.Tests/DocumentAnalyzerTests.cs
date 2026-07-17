@@ -5,6 +5,20 @@ namespace Pwr.LanguageServer.Tests;
 public sealed class DocumentAnalyzerTests
 {
     [Test]
+    public async Task MissingExpression_DoesNotPreventFollowingAssignmentHover()
+    {
+        const string text = "$result =\n$output = 40 + 2\n$output";
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///recovery.ps1", text);
+        var hover = analysis.GetHover(new LspPosition(2, 2)) ??
+            throw new InvalidOperationException("Recovered output hover was not produced.");
+
+        await Assert.That(analysis.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("Expected an expression", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(hover.Value).Contains("$output: int");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_TypedFunction_InfersParametersMembersLoopAndReturnType()
     {
         const string text = """

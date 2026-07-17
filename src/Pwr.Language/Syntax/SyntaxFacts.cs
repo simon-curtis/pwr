@@ -4,14 +4,20 @@ internal static class SyntaxFacts
 {
     public static int GetUnaryPrecedence(SyntaxKind kind) => kind switch
     {
-        SyntaxKind.PlusToken or SyntaxKind.MinusToken => 3,
+        SyntaxKind.PlusToken or SyntaxKind.MinusToken or SyntaxKind.NotToken => 6,
         _ => 0,
     };
 
     public static int GetBinaryPrecedence(SyntaxKind kind) => kind switch
     {
-        SyntaxKind.StarToken or SyntaxKind.SlashToken => 2,
-        SyntaxKind.PlusToken or SyntaxKind.MinusToken => 1,
+        SyntaxKind.StarToken or SyntaxKind.SlashToken => 5,
+        SyntaxKind.PlusToken or SyntaxKind.MinusToken => 4,
+        SyntaxKind.EqualsEqualsToken or SyntaxKind.NotEqualsToken or
+            SyntaxKind.LessToken or SyntaxKind.LessOrEqualsToken or
+            SyntaxKind.GreaterToken or SyntaxKind.GreaterOrEqualsToken or
+            SyntaxKind.MatchToken or SyntaxKind.InToken => 3,
+        SyntaxKind.AndToken => 2,
+        SyntaxKind.OrToken => 1,
         _ => 0,
     };
 }

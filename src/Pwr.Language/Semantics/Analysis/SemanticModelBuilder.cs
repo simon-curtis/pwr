@@ -1,0 +1,946 @@
+using Pwr.Language.Diagnostics;
+using Pwr.Language.Syntax;
+using Pwr.Language.Syntax.Expressions;
+using Pwr.Language.Syntax.Statements;
+using Pwr.Language.Text;
+
+namespace Pwr.Language.Semantics.Analysis;
+
+internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
+{
+    private readonly Dictionary<SyntaxNode, TypeSymbol> _types =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<SyntaxNode, SemanticSymbol> _symbols =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly List<SemanticOccurrence> _occurrences = [];
+    private Dictionary<string, VariableState> _variables =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, FunctionBinding> _functions =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly DiagnosticBag _diagnostics = new();
+    private readonly Dictionary<SemanticSymbol, FunctionDeclarationSyntax> _controlFlowSources =
+        new(ReferenceEqualityComparer.Instance);
+    private int _scopeDepth;
+    private int _loopDepth;
+    private List<TypeSymbol>? _currentFunctionOutputs;
+
+    public SemanticModel Build(SyntaxTree syntaxTree)
+    {
+        DeclareFunctions(syntaxTree.Root.Statements);
+        foreach (var function in syntaxTree.Root.Statements.OfType<FunctionDeclarationSyntax>())
+        {
+            BindFunction(function);
+        }
+
+        foreach (var paramBlock in syntaxTree.Root.Statements.OfType<ParamBlockSyntax>())
+        {
+            BindParameters(paramBlock.Parameters);
+        }
+
+        foreach (var statement in syntaxTree.Root.Statements)
+        {
+            if (statement is not FunctionDeclarationSyntax)
+            {
+                BindStatement(statement);
+            }
+        }
+
+        return new SemanticModel(
+            _types,
+            _symbols,
+            _occurrences,
+            _variables.ToDictionary(pair => pair.Key, pair => pair.Value.FlowType, StringComparer.OrdinalIgnoreCase),
+            [.. _diagnostics],
+            _controlFlowSources);
+    }
+
+    private void BindStatement(StatementSyntax statement)
+    {
+        switch (statement)
+        {
+            case LetStatementSyntax declaration:
+                BindDeclaration(declaration);
+                break;
+            case AssignmentStatementSyntax assignment:
+                BindAssignment(assignment);
+                break;
+            case FunctionDeclarationSyntax function:
+                _ = function;
+                break;
+            case ParamBlockSyntax:
+                break;
+            case ExpressionStatementSyntax expression:
+                var outputType = BindExpression(expression.Expression);
+                AddFunctionOutput(outputType);
+                break;
+            case ReturnStatementSyntax returnStatement:
+                BindReturn(returnStatement);
+                break;
+            case IfStatementSyntax ifStatement:
+                BindIf(ifStatement);
+                break;
+            case WhileStatementSyntax whileStatement:
+                BindWhile(whileStatement);
+                break;
+            case ForEachStatementSyntax forEachStatement:
+                BindForEach(forEachStatement);
+                break;
+            case BreakStatementSyntax breakStatement:
+                BindLoopControl(breakStatement, breakStatement.BreakKeyword);
+                break;
+            case ContinueStatementSyntax continueStatement:
+                BindLoopControl(continueStatement, continueStatement.ContinueKeyword);
+                break;
+        }
+    }
+
+    private void BindWhile(WhileStatementSyntax statement)
+    {
+        var conditionType = BindExpression(statement.Condition);
+        var incoming = CloneVariables(_variables);
+        _variables = CloneVariables(incoming);
+        _loopDepth++;
+        try
+        {
+            foreach (var bodyStatement in statement.Body.Statements)
+            {
+                BindStatement(bodyStatement);
+            }
+        }
+        finally
+        {
+            _loopDepth--;
+        }
+
+        _variables = MergeBranches(incoming, [incoming, _variables]);
+        _types[statement] = conditionType == TypeSymbol.Error ? TypeSymbol.Error : TypeSymbol.Void;
+    }
+
+    private void BindForEach(ForEachStatementSyntax statement)
+    {
+        var collectionType = BindExpression(statement.Collection);
+        var elementType = collectionType.ElementType ?? TypeSymbol.Any;
+        var incoming = CloneVariables(_variables);
+        _variables = CloneVariables(incoming);
+        if (_variables.TryGetValue(statement.Variable.Text, out var state))
+        {
+            state.FlowType = elementType;
+        }
+        else
+        {
+            var symbol = new SemanticSymbol(
+                statement.Variable.Text,
+                SemanticSymbolKind.Variable,
+                TypeSymbol.Any,
+                statement.Variable.Span);
+            state = new VariableState(symbol, elementType);
+            _variables.Add(symbol.Name, state);
+        }
+
+        Record(statement.Variable, elementType, state.Symbol);
+        AddOccurrence(
+            state.Symbol,
+            statement.Variable.Span,
+            elementType,
+            state.Symbol.DeclarationSpan == statement.Variable.Span
+                ? SemanticOccurrenceRole.Declaration
+                : SemanticOccurrenceRole.Write);
+
+        _loopDepth++;
+        try
+        {
+            foreach (var bodyStatement in statement.Body.Statements)
+            {
+                BindStatement(bodyStatement);
+            }
+        }
+        finally
+        {
+            _loopDepth--;
+        }
+
+        _variables = MergeBranches(incoming, [incoming, _variables]);
+        _types[statement] = collectionType == TypeSymbol.Error ? TypeSymbol.Error : TypeSymbol.Void;
+    }
+
+    private void BindLoopControl(StatementSyntax statement, SyntaxToken keyword)
+    {
+        if (_loopDepth == 0)
+        {
+            _diagnostics.Report(keyword.Span, $"'{keyword.Text}' is only valid inside a loop.");
+        }
+
+        _types[statement] = TypeSymbol.Void;
+    }
+
+    private void BindIf(IfStatementSyntax statement)
+    {
+        var incoming = CloneVariables(_variables);
+        var branches = new List<Dictionary<string, VariableState>>(statement.Clauses.Count + 1);
+        foreach (var clause in statement.Clauses)
+        {
+            _variables = CloneVariables(incoming);
+            var conditionType = BindExpression(clause.Condition);
+            _types[clause] = conditionType;
+            foreach (var bodyStatement in clause.Body.Statements)
+            {
+                BindStatement(bodyStatement);
+            }
+
+            branches.Add(_variables);
+        }
+
+        if (statement.ElseClause is not null)
+        {
+            _variables = CloneVariables(incoming);
+            foreach (var bodyStatement in statement.ElseClause.Body.Statements)
+            {
+                BindStatement(bodyStatement);
+            }
+
+            branches.Add(_variables);
+        }
+        else
+        {
+            branches.Add(incoming);
+        }
+
+        _variables = MergeBranches(incoming, branches);
+        _types[statement] = TypeSymbol.Void;
+    }
+
+    private static Dictionary<string, VariableState> CloneVariables(
+        IReadOnlyDictionary<string, VariableState> variables) =>
+        variables.ToDictionary(
+            pair => pair.Key,
+            pair => new VariableState(pair.Value.Symbol, pair.Value.FlowType),
+            StringComparer.OrdinalIgnoreCase);
+
+    private static Dictionary<string, VariableState> MergeBranches(
+        IReadOnlyDictionary<string, VariableState> incoming,
+        IReadOnlyList<Dictionary<string, VariableState>> branches)
+    {
+        var result = new Dictionary<string, VariableState>(StringComparer.OrdinalIgnoreCase);
+        var names = branches
+            .SelectMany(branch => branch.Keys)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+        {
+            var states = branches
+                .Select(branch => branch.GetValueOrDefault(name))
+                .ToArray();
+            var present = states.Where(state => state is not null).ToArray();
+            var symbol = incoming.TryGetValue(name, out var existing)
+                ? existing.Symbol
+                : present[0]!.Symbol;
+            var type = present.Length == branches.Count &&
+                present.All(state => state!.FlowType == present[0]!.FlowType)
+                    ? present[0]!.FlowType
+                    : TypeSymbol.Any;
+            result.Add(name, new VariableState(symbol, type));
+        }
+
+        return result;
+    }
+
+    private void DeclareFunctions(IReadOnlyList<StatementSyntax> statements)
+    {
+        foreach (var function in statements.OfType<FunctionDeclarationSyntax>())
+        {
+            var parameters = GetFunctionParameters(function);
+            var parameterBindings = parameters
+                .Select(parameter => new ParameterBinding(parameter, CreateParameterSymbol(parameter)))
+                .ToArray();
+            var signature = $"{function.Name.Text}({string.Join(", ", parameters.Select(GetParameterSignature))})";
+            var symbol = new SemanticSymbol(
+                function.Name.Text,
+                SemanticSymbolKind.Function,
+                TypeSymbol.Any,
+                function.Name.Span,
+                displayType: TypeSymbol.Any.Name,
+                module: "script",
+                signature: signature,
+                parameters: parameterBindings.Select(binding => binding.Symbol).ToArray());
+            if (!_functions.TryAdd(symbol.Name, new FunctionBinding(function, symbol, parameterBindings)))
+            {
+                _diagnostics.Report(function.Name.Span, $"Function '{symbol.Name}' is already declared.");
+            }
+        }
+    }
+
+    private void BindFunction(FunctionDeclarationSyntax function)
+    {
+        var binding = _functions[function.Name.Text];
+        var symbol = binding.Symbol;
+        Record(function, TypeSymbol.Any, symbol);
+        Record(function.Name, TypeSymbol.Any, symbol);
+
+        var outerVariables = _variables;
+        var outerOutputs = _currentFunctionOutputs;
+        _variables = new Dictionary<string, VariableState>(StringComparer.OrdinalIgnoreCase);
+        _currentFunctionOutputs = [];
+        _scopeDepth++;
+        try
+        {
+            BindParameters(binding.Parameters);
+
+            foreach (var statement in function.Body.Statements)
+            {
+                BindStatement(statement);
+            }
+        }
+        finally
+        {
+            var outputType = InferFunctionOutput(_currentFunctionOutputs);
+            symbol.Type = outputType;
+            symbol.DisplayType = outputType.Name;
+            symbol.Signature = $"{symbol.Signature}: {outputType.Name}";
+            Record(function, outputType, symbol);
+            Record(function.Name, outputType, symbol);
+            AddOccurrence(symbol, function.Name.Span, outputType, SemanticOccurrenceRole.Declaration);
+            _controlFlowSources[symbol] = function;
+            _scopeDepth--;
+            _variables = outerVariables;
+            _currentFunctionOutputs = outerOutputs;
+        }
+    }
+
+    private void BindReturn(ReturnStatementSyntax returnStatement)
+    {
+        var type = returnStatement.Expression is null
+            ? TypeSymbol.Void
+            : BindExpression(returnStatement.Expression);
+        _types[returnStatement] = type;
+        AddFunctionOutput(type);
+    }
+
+    private void AddFunctionOutput(TypeSymbol type)
+    {
+        if (_currentFunctionOutputs is not null &&
+            type != TypeSymbol.Void && type != TypeSymbol.Null && type != TypeSymbol.Error)
+        {
+            _currentFunctionOutputs.Add(type);
+        }
+    }
+
+    private static TypeSymbol InferFunctionOutput(List<TypeSymbol> outputs)
+    {
+        if (outputs.Count == 0)
+        {
+            return TypeSymbol.Void;
+        }
+
+        var first = outputs[0];
+        return outputs.All(type => type == first) ? first : TypeSymbol.Any;
+    }
+
+    private void BindParameters(IReadOnlyList<ParameterSyntax> parameters)
+    {
+        var bindings = parameters
+            .Select(parameter => new ParameterBinding(parameter, CreateParameterSymbol(parameter)))
+            .ToArray();
+        BindParameters(bindings);
+    }
+
+    private void BindParameters(IReadOnlyList<ParameterBinding> parameters)
+    {
+        foreach (var binding in parameters)
+        {
+            var parameter = binding.Syntax;
+            var parameterSymbol = binding.Symbol;
+            var type = parameterSymbol.Type;
+            if (!_variables.TryAdd(
+                parameterSymbol.Name,
+                new VariableState(parameterSymbol, type)))
+            {
+                _diagnostics.Report(
+                    parameter.Variable.Span,
+                    $"Parameter '{parameterSymbol.Name}' is already declared.");
+                parameterSymbol = _variables[parameterSymbol.Name].Symbol;
+                type = parameterSymbol.Type;
+            }
+
+            Record(parameter, type, parameterSymbol);
+            Record(parameter.Variable, type, parameterSymbol);
+            if (parameter.TypeConstraint is not null)
+            {
+                _types[parameter.TypeConstraint] = type;
+                _types[parameter.TypeConstraint.Name] = type;
+            }
+
+            AddOccurrence(
+                parameterSymbol,
+                parameter.Variable.Span,
+                type,
+                SemanticOccurrenceRole.Declaration);
+        }
+    }
+
+    private SemanticSymbol CreateParameterSymbol(ParameterSyntax parameter)
+    {
+        var type = ResolveParameterType(parameter);
+        return new SemanticSymbol(
+            parameter.Variable.Text,
+            SemanticSymbolKind.Parameter,
+            type,
+            parameter.Variable.Span,
+            signature: $"{parameter.Variable.Text}: {type.Name}");
+    }
+
+    private TypeSymbol ResolveParameterType(ParameterSyntax parameter)
+    {
+        if (parameter.TypeConstraint is null)
+        {
+            return TypeSymbol.Any;
+        }
+
+        var name = parameter.TypeConstraint.Name.Text;
+        var type = TypeSymbol.Lookup(name);
+        if (type is not null || resolver is not null && resolver.TryResolveType(name, out type))
+        {
+            return type;
+        }
+
+        _diagnostics.Report(parameter.TypeConstraint.Name.Span, $"Unknown type '{name}'.");
+        return TypeSymbol.Error;
+    }
+
+    private static string GetParameterSignature(ParameterSyntax parameter) =>
+        parameter.TypeConstraint is null
+            ? parameter.Variable.Text
+            : $"[{parameter.TypeConstraint.Name.Text}]{parameter.Variable.Text}";
+
+    private static IReadOnlyList<ParameterSyntax> GetFunctionParameters(FunctionDeclarationSyntax function) =>
+        function.Parameters.Count != 0
+            ? function.Parameters
+            : function.Body.Statements.OfType<ParamBlockSyntax>().FirstOrDefault()?.Parameters ?? [];
+
+    private void BindDeclaration(LetStatementSyntax declaration)
+    {
+        var initializerType = BindExpression(declaration.Initializer);
+        var declaredType = TypeSymbol.Lookup(declaration.Type.Text);
+        if (declaredType is null)
+        {
+            _diagnostics.Report(declaration.Type.Span, $"Unknown type '{declaration.Type.Text}'.");
+            declaredType = TypeSymbol.Error;
+        }
+        else if (!CanAssign(declaredType, initializerType))
+        {
+            _diagnostics.Report(
+                declaration.Initializer.Span,
+                $"Cannot assign a value of type '{initializerType.Name}' to '{declaredType.Name}'.");
+        }
+
+        var symbol = new SemanticSymbol(
+            declaration.Variable.Text,
+            SemanticSymbolKind.Variable,
+            declaredType,
+            declaration.Variable.Span);
+        if (_variables.TryGetValue(symbol.Name, out var existing))
+        {
+            _diagnostics.Report(declaration.Variable.Span, $"Variable '{symbol.Name}' is already declared.");
+            symbol = existing.Symbol;
+        }
+        else
+        {
+            _variables.Add(symbol.Name, new VariableState(symbol, declaredType));
+        }
+
+        Record(declaration, declaredType, symbol);
+        Record(declaration.Variable, declaredType, symbol);
+        AddOccurrence(
+            symbol,
+            declaration.Variable.Span,
+            declaredType,
+            SemanticOccurrenceRole.Declaration);
+    }
+
+    private void BindAssignment(AssignmentStatementSyntax assignment)
+    {
+        var assignedType = BindExpression(assignment.Expression);
+        if (_variables.TryGetValue(assignment.Variable.Text, out var state))
+        {
+            if (assignedType != TypeSymbol.Error)
+            {
+                state.FlowType = assignedType;
+            }
+        }
+        else
+        {
+            var flowType = assignedType == TypeSymbol.Error ? TypeSymbol.Any : assignedType;
+            var symbol = new SemanticSymbol(
+                assignment.Variable.Text,
+                SemanticSymbolKind.Variable,
+                TypeSymbol.Any,
+                assignment.Variable.Span);
+            state = new VariableState(symbol, flowType);
+            _variables.Add(symbol.Name, state);
+        }
+
+        Record(assignment, state.FlowType, state.Symbol);
+        Record(assignment.Variable, state.FlowType, state.Symbol);
+        AddOccurrence(
+            state.Symbol,
+            assignment.Variable.Span,
+            state.FlowType,
+            state.Symbol.DeclarationSpan == assignment.Variable.Span
+                ? SemanticOccurrenceRole.Declaration
+                : SemanticOccurrenceRole.Write);
+    }
+
+    private TypeSymbol BindExpression(ExpressionSyntax expression)
+    {
+        var type = expression switch
+        {
+            MissingExpressionSyntax => TypeSymbol.Error,
+            LiteralExpressionSyntax literal => BindLiteral(literal),
+            VariableExpressionSyntax variable => BindVariable(variable),
+            NameExpressionSyntax => TypeSymbol.Any,
+            ParenthesizedExpressionSyntax parenthesized => BindExpression(parenthesized.Expression),
+            UnaryExpressionSyntax unary => BindUnary(unary),
+            BinaryExpressionSyntax binary => BindBinary(binary),
+            CommandExpressionSyntax command => BindCommand(command),
+            MemberAccessExpressionSyntax member => BindMember(member),
+            ArrayExpressionSyntax array => BindArray(array),
+            HashtableExpressionSyntax hashtable => BindHashtable(hashtable),
+            _ => TypeSymbol.Error,
+        };
+        _types[expression] = type;
+        return type;
+    }
+
+    private static TypeSymbol BindLiteral(LiteralExpressionSyntax literal) => literal.Value switch
+    {
+        bool => TypeSymbol.Bool,
+        long => TypeSymbol.Int,
+        string => TypeSymbol.String,
+        null => TypeSymbol.Null,
+        _ => TypeSymbol.Any,
+    };
+
+    private TypeSymbol BindVariable(VariableExpressionSyntax variable)
+    {
+        if (_variables.TryGetValue(variable.Variable.Text, out var state))
+        {
+            Record(variable, state.FlowType, state.Symbol);
+            Record(variable.Variable, state.FlowType, state.Symbol);
+            AddOccurrence(
+                state.Symbol,
+                variable.Variable.Span,
+                state.FlowType,
+                SemanticOccurrenceRole.Read);
+            return state.FlowType;
+        }
+
+        if (resolver is not null && resolver.TryResolveVariable(variable.Variable.Text, out var definition))
+        {
+            var symbol = CreateSymbol(definition, declarationSpan: null);
+            Record(variable, definition.Type, symbol);
+            Record(variable.Variable, definition.Type, symbol);
+            AddOccurrence(
+                symbol,
+                variable.Variable.Span,
+                definition.Type,
+                SemanticOccurrenceRole.Read);
+            return definition.Type;
+        }
+
+        return TypeSymbol.Any;
+    }
+
+    private TypeSymbol BindUnary(UnaryExpressionSyntax unary)
+    {
+        var operand = BindExpression(unary.Operand);
+        if (unary.OperatorToken.Kind == SyntaxKind.NotToken)
+        {
+            return operand == TypeSymbol.Error ? TypeSymbol.Error : TypeSymbol.Bool;
+        }
+
+        if (operand is var type && (type == TypeSymbol.Any || type == TypeSymbol.Error))
+        {
+            return type;
+        }
+
+        if (operand == TypeSymbol.Int &&
+            unary.OperatorToken.Kind is SyntaxKind.PlusToken or SyntaxKind.MinusToken)
+        {
+            return TypeSymbol.Int;
+        }
+
+        _diagnostics.Report(
+            unary.OperatorToken.Span,
+            $"Operator '{unary.OperatorToken.Text}' is not defined for type '{operand.Name}'.");
+        return TypeSymbol.Error;
+    }
+
+    private TypeSymbol BindBinary(BinaryExpressionSyntax binary)
+    {
+        var left = BindExpression(binary.Left);
+        var right = BindExpression(binary.Right);
+        if (left == TypeSymbol.Error || right == TypeSymbol.Error)
+        {
+            return TypeSymbol.Error;
+        }
+
+        if (left == TypeSymbol.Any || right == TypeSymbol.Any)
+        {
+            return binary.OperatorToken.Kind is
+                SyntaxKind.EqualsEqualsToken or SyntaxKind.NotEqualsToken or
+                SyntaxKind.LessToken or SyntaxKind.LessOrEqualsToken or
+                SyntaxKind.GreaterToken or SyntaxKind.GreaterOrEqualsToken or
+                SyntaxKind.MatchToken or SyntaxKind.InToken or SyntaxKind.AndToken or SyntaxKind.OrToken
+                    ? TypeSymbol.Bool
+                    : TypeSymbol.Any;
+        }
+
+        if (binary.OperatorToken.Kind is SyntaxKind.EqualsEqualsToken or SyntaxKind.NotEqualsToken)
+        {
+            return TypeSymbol.Bool;
+        }
+
+        if (binary.OperatorToken.Kind is
+            SyntaxKind.LessToken or SyntaxKind.LessOrEqualsToken or
+            SyntaxKind.GreaterToken or SyntaxKind.GreaterOrEqualsToken && left == right)
+        {
+            return TypeSymbol.Bool;
+        }
+
+        if (binary.OperatorToken.Kind is SyntaxKind.AndToken or SyntaxKind.OrToken &&
+            left == TypeSymbol.Bool && right == TypeSymbol.Bool)
+        {
+            return TypeSymbol.Bool;
+        }
+
+        if (binary.OperatorToken.Kind == SyntaxKind.MatchToken && left == TypeSymbol.String)
+        {
+            return TypeSymbol.Bool;
+        }
+
+        if (left == TypeSymbol.Int && right == TypeSymbol.Int)
+        {
+            return TypeSymbol.Int;
+        }
+
+        if (left == TypeSymbol.String && right == TypeSymbol.String &&
+            binary.OperatorToken.Kind == SyntaxKind.PlusToken)
+        {
+            return TypeSymbol.String;
+        }
+
+        _diagnostics.Report(
+            binary.OperatorToken.Span,
+            $"Operator '{binary.OperatorToken.Text}' is not defined for '{left.Name}' and '{right.Name}'.");
+        return TypeSymbol.Error;
+    }
+
+    private TypeSymbol BindCommand(CommandExpressionSyntax command)
+    {
+        if (_functions.TryGetValue(command.Command.Text, out var functionBinding))
+        {
+            var function = functionBinding.Symbol;
+            BindFunctionArguments(command, functionBinding);
+            Record(command, function.Type, function);
+            Record(command.Command, function.Type, function);
+            AddOccurrence(function, command.Command.Span, function.Type, SemanticOccurrenceRole.Read);
+            return function.Type;
+        }
+
+        foreach (var argument in command.Arguments)
+        {
+            _ = BindExpression(argument);
+        }
+
+        if (resolver is null || !resolver.TryResolveCommand(
+            command.Command.Text,
+            command.Arguments.Select(GetArgumentText).ToArray(),
+            out var definition))
+        {
+            return TypeSymbol.Any;
+        }
+
+        var symbol = CreateSymbol(definition, declarationSpan: null);
+        Record(command, definition.Type, symbol);
+        Record(command.Command, definition.Type, symbol);
+        AddOccurrence(
+            symbol,
+            command.Command.Span,
+            definition.Type,
+            SemanticOccurrenceRole.Read);
+        return definition.Type;
+    }
+
+    private void BindFunctionArguments(CommandExpressionSyntax command, FunctionBinding function)
+    {
+        var boundParameters = new HashSet<SemanticSymbol>(ReferenceEqualityComparer.Instance);
+        var positionalIndex = 0;
+        for (var index = 0; index < command.Arguments.Count; index++)
+        {
+            var argument = command.Arguments[index];
+            if (argument is NameExpressionSyntax name && name.Identifier.Kind == SyntaxKind.ParameterToken)
+            {
+                var parameterName = name.Identifier.Text[1..];
+                var matches = function.Parameters
+                    .Where(binding => binding.Symbol.Name.AsSpan(1).StartsWith(
+                        parameterName,
+                        StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (matches.Length == 0)
+                {
+                    _diagnostics.Report(
+                        name.Identifier.Span,
+                        $"Function '{function.Symbol.Name}' has no parameter named '-{parameterName}'.");
+                    continue;
+                }
+
+                var exact = matches.FirstOrDefault(binding => binding.Symbol.Name.AsSpan(1).Equals(
+                    parameterName,
+                    StringComparison.OrdinalIgnoreCase));
+                if (exact is not null)
+                {
+                    matches = [exact];
+                }
+
+                if (matches.Length != 1)
+                {
+                    _diagnostics.Report(
+                        name.Identifier.Span,
+                        $"Parameter name '-{parameterName}' is ambiguous for function '{function.Symbol.Name}'.");
+                    continue;
+                }
+
+                var match = matches[0];
+                Record(name, match.Symbol.Type, match.Symbol);
+                Record(name.Identifier, match.Symbol.Type, match.Symbol);
+                AddOccurrence(
+                    match.Symbol,
+                    name.Identifier.Span,
+                    match.Symbol.Type,
+                    SemanticOccurrenceRole.Argument);
+                if (!boundParameters.Add(match.Symbol))
+                {
+                    _diagnostics.Report(
+                        name.Identifier.Span,
+                        $"Parameter '{match.Symbol.Name}' is specified more than once.");
+                }
+
+                if (match.Symbol.Type != TypeSymbol.Switch)
+                {
+                    if (index + 1 >= command.Arguments.Count ||
+                        command.Arguments[index + 1] is NameExpressionSyntax nextName &&
+                        nextName.Identifier.Kind == SyntaxKind.ParameterToken)
+                    {
+                        _diagnostics.Report(
+                            name.Identifier.Span,
+                            $"Parameter '{match.Symbol.Name}' requires an argument.");
+                    }
+                    else
+                    {
+                        _ = BindExpression(command.Arguments[++index]);
+                    }
+                }
+
+                continue;
+            }
+
+            while (positionalIndex < function.Parameters.Count &&
+                boundParameters.Contains(function.Parameters[positionalIndex].Symbol))
+            {
+                positionalIndex++;
+            }
+
+            if (positionalIndex >= function.Parameters.Count)
+            {
+                _diagnostics.Report(
+                    argument.Span,
+                    $"Function '{function.Symbol.Name}' received too many positional arguments.");
+                _ = BindExpression(argument);
+                continue;
+            }
+
+            var positional = function.Parameters[positionalIndex++].Symbol;
+            boundParameters.Add(positional);
+            _ = BindExpression(argument);
+            _symbols[argument] = positional;
+            AddOccurrence(
+                positional,
+                argument.Span,
+                positional.Type,
+                SemanticOccurrenceRole.Argument);
+        }
+    }
+
+    private TypeSymbol BindMember(MemberAccessExpressionSyntax member)
+    {
+        var receiver = BindExpression(member.Expression);
+        var structuralProperty = receiver.Properties?.FirstOrDefault(property =>
+            property.Name.Equals(member.Member.Text, StringComparison.OrdinalIgnoreCase));
+        SemanticSymbol? symbol = null;
+        TypeSymbol result;
+        if (structuralProperty is not null)
+        {
+            result = structuralProperty.Type;
+            symbol = new SemanticSymbol(
+                structuralProperty.Name,
+                SemanticSymbolKind.Property,
+                result,
+                displayType: result.Name,
+                description: $"Duck-typed property{(structuralProperty.IsOptional ? " (optional)" : string.Empty)} inferred from `{receiver.Name}`.",
+                module: receiver.Name,
+                signature: $"{structuralProperty.Name}{(structuralProperty.IsOptional ? "?" : string.Empty)}: {result.Name}");
+        }
+        else if (resolver is not null && resolver.TryResolveMember(receiver, member.Member.Text, out var definition))
+        {
+            result = definition.Type;
+            symbol = CreateSymbol(definition, declarationSpan: null);
+        }
+        else
+        {
+            result = member.Member.Text.Equals("Count", StringComparison.OrdinalIgnoreCase) ||
+                member.Member.Text.Equals("Length", StringComparison.OrdinalIgnoreCase)
+                    ? TypeSymbol.Int
+                    : TypeSymbol.Any;
+        }
+
+        if (symbol is not null)
+        {
+            Record(member, result, symbol);
+            Record(member.Member, result, symbol);
+            AddOccurrence(
+                symbol,
+                TextSpan.FromBounds(member.DotToken.Span.Start, member.Member.Span.End),
+                result,
+                SemanticOccurrenceRole.Read);
+        }
+
+        return result;
+    }
+
+    private TypeSymbol BindArray(ArrayExpressionSyntax array)
+    {
+        var elementTypes = new TypeSymbol[array.Elements.Count];
+        for (var index = 0; index < array.Elements.Count; index++)
+        {
+            elementTypes[index] = BindExpression(array.Elements[index]);
+        }
+
+        var elementType = MergeElementTypes(elementTypes);
+        return new TypeSymbol($"{elementType.Name}[]", typeof(object[]), ElementType: elementType);
+    }
+
+    private TypeSymbol BindHashtable(HashtableExpressionSyntax hashtable)
+    {
+        if (hashtable.Entries.Count == 0)
+        {
+            return TypeSymbol.Hashtable;
+        }
+
+        var properties = new TypePropertySymbol[hashtable.Entries.Count];
+        for (var index = 0; index < hashtable.Entries.Count; index++)
+        {
+            var entry = hashtable.Entries[index];
+            properties[index] = new TypePropertySymbol(
+                DecodeHashtableKey(entry.Key.Text),
+                BindExpression(entry.Value),
+                IsOptional: false);
+        }
+
+        return CreateStructuralType(properties);
+    }
+
+    private static TypeSymbol MergeElementTypes(TypeSymbol[] types)
+    {
+        if (types.Length == 0)
+        {
+            return TypeSymbol.Any;
+        }
+
+        if (types.All(type => type.Properties is not null))
+        {
+            var names = types
+                .SelectMany(type => type.Properties!)
+                .Select(property => property.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            var properties = new List<TypePropertySymbol>();
+            foreach (var name in names)
+            {
+                var matches = types
+                    .Select(type => type.Properties!.FirstOrDefault(property =>
+                        property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
+                var present = matches.Where(property => property is not null).ToArray();
+                var propertyType = present.Select(property => property!.Type).Distinct().Count() == 1
+                    ? present[0]!.Type
+                    : TypeSymbol.Any;
+                properties.Add(new TypePropertySymbol(name, propertyType, present.Length != types.Length));
+            }
+
+            return CreateStructuralType(properties);
+        }
+
+        var first = types[0];
+        return types.All(type => type == first) ? first : TypeSymbol.Any;
+    }
+
+    private static TypeSymbol CreateStructuralType(IReadOnlyList<TypePropertySymbol> properties)
+    {
+        var members = string.Join("; ", properties.Select(property =>
+            $"{property.Name}{(property.IsOptional ? "?" : string.Empty)}: {property.Type.Name}"));
+        return new TypeSymbol($"@{{ {members} }}", typeof(object), properties);
+    }
+
+    private static string DecodeHashtableKey(string text) =>
+        text.Length >= 2 && text[0] is '\'' or '"' ? text[1..^1] : text;
+
+    private static string GetArgumentText(ExpressionSyntax expression) => expression switch
+    {
+        NameExpressionSyntax name => name.Identifier.Text,
+        LiteralExpressionSyntax literal => literal.LiteralToken.Text,
+        VariableExpressionSyntax variable => variable.Variable.Text,
+        _ => string.Empty,
+    };
+
+    private static bool CanAssign(TypeSymbol target, TypeSymbol source) =>
+        target == TypeSymbol.Any || target == TypeSymbol.Error || source == TypeSymbol.Error ||
+        target == source || (source == TypeSymbol.Null && !target.ClrType.IsValueType);
+
+    private static SemanticSymbol CreateSymbol(
+        SemanticSymbolDefinition definition,
+        TextSpan? declarationSpan) => new(
+            definition.Name,
+            definition.Kind,
+            definition.Type,
+            declarationSpan,
+            definition.DisplayType,
+            definition.Description,
+            definition.Module,
+            definition.Signature,
+            definition.DescriptionProvider,
+            definition.DisplayKind);
+
+    private void Record(SyntaxNode node, TypeSymbol type, SemanticSymbol symbol)
+    {
+        _types[node] = type;
+        _symbols[node] = symbol;
+    }
+
+    private void AddOccurrence(
+        SemanticSymbol symbol,
+        TextSpan span,
+        TypeSymbol type,
+        SemanticOccurrenceRole role) =>
+        _occurrences.Add(new SemanticOccurrence(symbol, span, type, role, _scopeDepth));
+
+    private sealed class VariableState(SemanticSymbol symbol, TypeSymbol flowType)
+    {
+        public SemanticSymbol Symbol { get; } = symbol;
+
+        public TypeSymbol FlowType { get; set; } = flowType;
+    }
+
+    private sealed record ParameterBinding(ParameterSyntax Syntax, SemanticSymbol Symbol);
+
+    private sealed record FunctionBinding(
+        FunctionDeclarationSyntax Syntax,
+        SemanticSymbol Symbol,
+        IReadOnlyList<ParameterBinding> Parameters);
+}
