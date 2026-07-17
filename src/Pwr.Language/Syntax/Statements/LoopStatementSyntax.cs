@@ -53,20 +53,34 @@ public sealed class ForEachStatementSyntax(
     public BlockStatementSyntax Body { get; } = body;
 }
 
-public sealed class BreakStatementSyntax(SyntaxToken breakKeyword) : StatementSyntax
+public sealed class BreakStatementSyntax(SyntaxToken breakKeyword, SyntaxToken? label = null) : StatementSyntax
 {
     public override SyntaxKind Kind => SyntaxKind.BreakStatement;
 
-    public override TextSpan Span => BreakKeyword.Span;
+    public override TextSpan Span => Label is null ? BreakKeyword.Span :
+        TextSpan.FromBounds(BreakKeyword.Span.Start, Label.Span.End);
 
     public SyntaxToken BreakKeyword { get; } = breakKeyword;
+    public SyntaxToken? Label { get; } = label;
 }
 
-public sealed class ContinueStatementSyntax(SyntaxToken continueKeyword) : StatementSyntax
+public sealed class ContinueStatementSyntax(SyntaxToken continueKeyword, SyntaxToken? label = null) : StatementSyntax
 {
     public override SyntaxKind Kind => SyntaxKind.ContinueStatement;
 
-    public override TextSpan Span => ContinueKeyword.Span;
+    public override TextSpan Span => Label is null ? ContinueKeyword.Span :
+        TextSpan.FromBounds(ContinueKeyword.Span.Start, Label.Span.End);
 
     public SyntaxToken ContinueKeyword { get; } = continueKeyword;
+    public SyntaxToken? Label { get; } = label;
+}
+
+public sealed class LabeledStatementSyntax(
+    SyntaxToken colonToken, SyntaxToken label, StatementSyntax statement) : StatementSyntax
+{
+    public override SyntaxKind Kind => SyntaxKind.LabeledStatement;
+    public override TextSpan Span => TextSpan.FromBounds(ColonToken.Span.Start, Statement.Span.End);
+    public SyntaxToken ColonToken { get; } = colonToken;
+    public SyntaxToken Label { get; } = label;
+    public StatementSyntax Statement { get; } = statement;
 }

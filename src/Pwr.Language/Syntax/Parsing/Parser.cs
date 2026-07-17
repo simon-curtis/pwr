@@ -94,6 +94,18 @@ internal sealed class Parser : IDisposable
 
     private StatementSyntax ParseStatement()
     {
+        if (Current.Kind == SyntaxKind.ColonToken && Peek(1).Kind == SyntaxKind.IdentifierToken)
+        {
+            var colon = NextToken();
+            var label = NextToken();
+            return new LabeledStatementSyntax(colon, label, ParseStatement());
+        }
+
+        if (Current.Kind == SyntaxKind.OpenBracketToken && LooksLikeAttribute())
+        {
+            return new AttributeStatementSyntax(ParseAttribute());
+        }
+
         if (Current.Kind == SyntaxKind.FunctionKeyword)
         {
             return ParseFunctionDeclaration();
@@ -104,34 +116,59 @@ internal sealed class Parser : IDisposable
             return ParseParamBlock();
         }
 
-        if (Current.Kind == SyntaxKind.ReturnKeyword && CanParseReturnStatement())
+        if (Current.Kind == SyntaxKind.ReturnKeyword)
         {
             return ParseReturnStatement();
         }
 
-        if (Current.Kind == SyntaxKind.IfKeyword && CanParseIfStatement())
+        if (Current.Kind == SyntaxKind.ThrowKeyword)
+        {
+            return ParseTerminationStatement(isThrow: true);
+        }
+
+        if (Current.Kind == SyntaxKind.ExitKeyword)
+        {
+            return ParseTerminationStatement(isThrow: false);
+        }
+
+        if (Current.Kind == SyntaxKind.TryKeyword)
+        {
+            return ParseTryStatement();
+        }
+
+        if (Current.Kind == SyntaxKind.IfKeyword)
         {
             return ParseIfStatement();
         }
 
-        if (Current.Kind == SyntaxKind.WhileKeyword && CanParseParenthesizedBody())
+        if (Current.Kind == SyntaxKind.WhileKeyword)
         {
             return ParseWhileStatement();
         }
 
-        if (Current.Kind == SyntaxKind.ForEachKeyword && CanParseForEachStatement())
+        if (Current.Kind == SyntaxKind.ForEachKeyword)
         {
             return ParseForEachStatement();
         }
 
-        if (Current.Kind == SyntaxKind.BreakKeyword && IsExpressionBoundary(Peek(1).Kind))
+        if (Current.Kind == SyntaxKind.ForKeyword) return ParseForStatement();
+        if (Current.Kind == SyntaxKind.DoKeyword) return ParseDoStatement();
+        if (Current.Kind == SyntaxKind.SwitchKeyword) return ParseSwitchStatement();
+
+        if (Current.Kind == SyntaxKind.BreakKeyword &&
+            (IsExpressionBoundary(Peek(1).Kind) || Peek(1).Kind == SyntaxKind.IdentifierToken))
         {
-            return new BreakStatementSyntax(NextToken());
+            var keyword = NextToken();
+            return new BreakStatementSyntax(keyword,
+                Current.Kind == SyntaxKind.IdentifierToken ? NextToken() : null);
         }
 
-        if (Current.Kind == SyntaxKind.ContinueKeyword && IsExpressionBoundary(Peek(1).Kind))
+        if (Current.Kind == SyntaxKind.ContinueKeyword &&
+            (IsExpressionBoundary(Peek(1).Kind) || Peek(1).Kind == SyntaxKind.IdentifierToken))
         {
-            return new ContinueStatementSyntax(NextToken());
+            var keyword = NextToken();
+            return new ContinueStatementSyntax(keyword,
+                Current.Kind == SyntaxKind.IdentifierToken ? NextToken() : null);
         }
 
         if (Current.Kind == SyntaxKind.LetKeyword)
@@ -139,16 +176,19 @@ internal sealed class Parser : IDisposable
             return ParseLetStatement();
         }
 
-        if (Current.Kind == SyntaxKind.VariableToken && Peek(1).Kind == SyntaxKind.EqualsToken &&
+        if (Current.Kind == SyntaxKind.VariableToken && IsAssignmentOperator(Peek(1).Kind) &&
             (IsExpressionBoundary(Peek(2).Kind) || IsSimpleExpressionStatement(offset: 2) ||
              IsCommandExpressionStatement(offset: 2) ||
-             Peek(2).Kind is SyntaxKind.AtParenthesisToken or SyntaxKind.AtBraceToken))
+             Peek(2).Kind is SyntaxKind.AtParenthesisToken or SyntaxKind.AtBraceToken or
+                SyntaxKind.OpenBracketToken))
         {
             return ParseAssignmentStatement();
         }
 
         if (IsSimpleExpressionStatement(offset: 0) || IsCommandExpressionStatement(offset: 0) ||
-            IsMemberExpressionStatement())
+            IsPipelineExpressionStatement() ||
+            IsMemberExpressionStatement() || IsPostfixExpressionStatement() ||
+            Current.Kind is SyntaxKind.AmpersandToken or SyntaxKind.DotToken)
         {
             return new ExpressionStatementSyntax(ParseExpression());
         }
@@ -158,12 +198,6 @@ internal sealed class Parser : IDisposable
             : ParseGenericStatement();
     }
 
-    private bool CanParseReturnStatement() =>
-        IsExpressionBoundary(Peek(1).Kind) ||
-        IsSimpleExpressionStatement(offset: 1) ||
-        IsCommandExpressionStatement(offset: 1) ||
-        Peek(1).Kind is SyntaxKind.AtParenthesisToken or SyntaxKind.AtBraceToken;
-
     private ReturnStatementSyntax ParseReturnStatement()
     {
         var returnKeyword = MatchToken(SyntaxKind.ReturnKeyword);
@@ -171,52 +205,68 @@ internal sealed class Parser : IDisposable
         return new ReturnStatementSyntax(returnKeyword, expression);
     }
 
-    private bool CanParseIfStatement()
-        => CanParseParenthesizedBody();
-
-    private bool CanParseParenthesizedBody()
+    private StatementSyntax ParseTerminationStatement(bool isThrow)
     {
-        if (Peek(1).Kind != SyntaxKind.OpenParenthesisToken)
-        {
-            return false;
-        }
-
-        var depth = 0;
-        for (var offset = 1; ; offset++)
-        {
-            var kind = Peek(offset).Kind;
-            if (kind == SyntaxKind.EndOfFileToken)
-            {
-                return depth > 0;
-            }
-
-            if (kind == SyntaxKind.OpenBraceToken && depth > 0)
-            {
-                return true;
-            }
-
-            if (kind is SyntaxKind.OpenBracketToken or SyntaxKind.CloseBracketToken or
-                SyntaxKind.ColonColonToken or SyntaxKind.PipeToken or SyntaxKind.AtBraceToken)
-            {
-                return false;
-            }
-
-            if (kind == SyntaxKind.OpenParenthesisToken)
-            {
-                depth++;
-            }
-            else if (kind == SyntaxKind.CloseParenthesisToken && --depth == 0)
-            {
-                return true;
-            }
-        }
+        var keyword = NextToken();
+        var expression = IsExpressionBoundary(Current.Kind) ? null : ParseExpression();
+        return isThrow
+            ? new ThrowStatementSyntax(keyword, expression)
+            : new ExitStatementSyntax(keyword, expression);
     }
 
-    private bool CanParseForEachStatement() =>
-        Peek(1).Kind == SyntaxKind.OpenParenthesisToken &&
-        Peek(2).Kind == SyntaxKind.VariableToken &&
-        Peek(3).Kind == SyntaxKind.InKeyword &&
-        CanParseParenthesizedBody();
+    private TryStatementSyntax ParseTryStatement()
+    {
+        var keyword = MatchToken(SyntaxKind.TryKeyword);
+        SkipSeparators();
+        var body = ParseBlockStatement();
+        var catches = new List<CatchClauseSyntax>();
+        FinallyClauseSyntax? finallyClause = null;
+        while (TrySkipToContinuation(SyntaxKind.CatchKeyword))
+        {
+            var catchKeyword = NextToken();
+            var types = new List<TypeConstraintSyntax>();
+            while (Current.Kind == SyntaxKind.OpenBracketToken)
+            {
+                var openBracket = NextToken();
+                var nameStart = Current.Span.Start;
+                var nameEnd = nameStart;
+                while (Current.Kind is not (SyntaxKind.CloseBracketToken or SyntaxKind.EndOfFileToken or
+                    SyntaxKind.OpenBraceToken or SyntaxKind.CommaToken))
+                {
+                    nameEnd = NextRawToken().Span.End;
+                }
+                var name = new SyntaxToken(SyntaxKind.IdentifierToken, _source,
+                    TextSpan.FromBounds(nameStart, nameEnd));
+                types.Add(new TypeConstraintSyntax(openBracket, name,
+                    MatchToken(SyntaxKind.CloseBracketToken)));
+                if (Current.Kind == SyntaxKind.CommaToken) NextRawToken(); else break;
+            }
+            SkipSeparators();
+            catches.Add(new CatchClauseSyntax(catchKeyword, types, ParseBlockStatement()));
+        }
+
+        if (TrySkipToContinuation(SyntaxKind.FinallyKeyword))
+        {
+            var finallyKeyword = NextToken();
+            SkipSeparators();
+            finallyClause = new FinallyClauseSyntax(finallyKeyword, ParseBlockStatement());
+        }
+
+        if (catches.Count == 0 && finallyClause is null)
+        {
+            _diagnostics.Report(body.CloseBrace.Span, "A try statement requires catch or finally.");
+        }
+        return new TryStatementSyntax(keyword, body, catches, finallyClause);
+    }
+
+    private bool TrySkipToContinuation(SyntaxKind kind)
+    {
+        var savedPosition = _position;
+        SkipSeparators();
+        if (Current.Kind == kind) return true;
+        _position = savedPosition;
+        return false;
+    }
 
     private WhileStatementSyntax ParseWhileStatement()
     {
@@ -231,6 +281,61 @@ internal sealed class Parser : IDisposable
             condition,
             closeParenthesis,
             ParseBlockStatement());
+    }
+
+    private ForStatementSyntax ParseForStatement()
+    {
+        var keyword = MatchToken(SyntaxKind.ForKeyword);
+        var open = MatchToken(SyntaxKind.OpenParenthesisToken);
+        var initializer = Current.Kind == SyntaxKind.SemicolonToken ? null : ParseExpression();
+        var first = MatchToken(SyntaxKind.SemicolonToken);
+        var condition = Current.Kind == SyntaxKind.SemicolonToken ? null : ParseExpression();
+        var second = MatchToken(SyntaxKind.SemicolonToken);
+        var iterator = Current.Kind == SyntaxKind.CloseParenthesisToken ? null : ParseExpression();
+        var close = MatchToken(SyntaxKind.CloseParenthesisToken);
+        SkipSeparators();
+        return new ForStatementSyntax(keyword, open, initializer, first, condition, second, iterator, close,
+            ParseBlockStatement());
+    }
+
+    private DoStatementSyntax ParseDoStatement()
+    {
+        var keyword = MatchToken(SyntaxKind.DoKeyword);
+        SkipSeparators();
+        var body = ParseBlockStatement();
+        SkipSeparators();
+        var conditionKeyword = Current.Kind is SyntaxKind.WhileKeyword or SyntaxKind.UntilKeyword
+            ? NextToken() : MatchToken(SyntaxKind.WhileKeyword);
+        var open = MatchToken(SyntaxKind.OpenParenthesisToken);
+        var condition = ParseExpression();
+        var close = MatchToken(SyntaxKind.CloseParenthesisToken);
+        return new DoStatementSyntax(keyword, body, conditionKeyword, open, condition, close);
+    }
+
+    private SwitchStatementSyntax ParseSwitchStatement()
+    {
+        var keyword = MatchToken(SyntaxKind.SwitchKeyword);
+        var parameters = new List<SyntaxToken>();
+        while (Current.Kind == SyntaxKind.ParameterToken) parameters.Add(NextToken());
+        var openParenthesis = MatchToken(SyntaxKind.OpenParenthesisToken);
+        var condition = ParseExpression();
+        var closeParenthesis = MatchToken(SyntaxKind.CloseParenthesisToken);
+        SkipSeparators();
+        var openBrace = MatchToken(SyntaxKind.OpenBraceToken);
+        var clauses = new List<SwitchClauseSyntax>();
+        SkipSeparators();
+        while (Current.Kind is not (SyntaxKind.CloseBraceToken or SyntaxKind.EndOfFileToken))
+        {
+            SyntaxToken? defaultKeyword = null;
+            ExpressionSyntax? label = null;
+            if (Current.Kind == SyntaxKind.DefaultKeyword) defaultKeyword = NextToken();
+            else label = ParseExpression();
+            SkipSeparators();
+            clauses.Add(new SwitchClauseSyntax(label, defaultKeyword, ParseBlockStatement()));
+            SkipSeparators();
+        }
+        return new SwitchStatementSyntax(keyword, parameters, openParenthesis, condition, closeParenthesis,
+            openBrace, clauses, MatchToken(SyntaxKind.CloseBraceToken));
     }
 
     private ForEachStatementSyntax ParseForEachStatement()
@@ -362,6 +467,12 @@ internal sealed class Parser : IDisposable
 
     private ParameterSyntax ParseParameter()
     {
+        var attributes = new List<AttributeSyntax>();
+        while (Current.Kind == SyntaxKind.OpenBracketToken && LooksLikeAttribute())
+        {
+            attributes.Add(ParseAttribute());
+            SkipSeparators();
+        }
         TypeConstraintSyntax? typeConstraint = null;
         if (Current.Kind == SyntaxKind.OpenBracketToken)
         {
@@ -404,7 +515,54 @@ internal sealed class Parser : IDisposable
             typeConstraint = new TypeConstraintSyntax(openBracket, typeName, closeBracket);
         }
 
-        return new ParameterSyntax(typeConstraint, MatchToken(SyntaxKind.VariableToken));
+        return new ParameterSyntax(attributes, typeConstraint, MatchToken(SyntaxKind.VariableToken));
+    }
+
+    private bool LooksLikeAttribute()
+    {
+        var nested = 0;
+        for (var offset = 1; ; offset++)
+        {
+            var kind = Peek(offset).Kind;
+            if (kind == SyntaxKind.EndOfFileToken || IsSeparator(kind)) return false;
+            if (kind == SyntaxKind.OpenParenthesisToken && nested == 0) return true;
+            if (kind == SyntaxKind.OpenBracketToken) nested++;
+            else if (kind == SyntaxKind.CloseBracketToken)
+            {
+                if (nested == 0) return false;
+                nested--;
+            }
+        }
+    }
+
+    private AttributeSyntax ParseAttribute()
+    {
+        var openBracket = MatchToken(SyntaxKind.OpenBracketToken);
+        var nameStart = Current.Span.Start;
+        var nameEnd = nameStart;
+        while (Current.Kind is not (SyntaxKind.OpenParenthesisToken or SyntaxKind.CloseBracketToken or
+            SyntaxKind.EndOfFileToken) && !IsSeparator(Current.Kind))
+        {
+            nameEnd = NextRawToken().Span.End;
+        }
+        var name = new SyntaxToken(SyntaxKind.IdentifierToken, _source,
+            TextSpan.FromBounds(nameStart, nameEnd));
+        SyntaxToken? openParenthesis = null;
+        SyntaxToken? closeParenthesis = null;
+        var arguments = new List<ExpressionSyntax>();
+        if (Current.Kind == SyntaxKind.OpenParenthesisToken)
+        {
+            openParenthesis = NextToken();
+            while (Current.Kind is not (SyntaxKind.CloseParenthesisToken or SyntaxKind.CloseBracketToken or
+                SyntaxKind.EndOfFileToken))
+            {
+                arguments.Add(ParseExpression());
+                if (Current.Kind == SyntaxKind.CommaToken) NextRawToken(); else break;
+            }
+            closeParenthesis = MatchToken(SyntaxKind.CloseParenthesisToken);
+        }
+        return new AttributeSyntax(openBracket, name, openParenthesis, arguments, closeParenthesis,
+            MatchToken(SyntaxKind.CloseBracketToken));
     }
 
     private BlockStatementSyntax ParseBlockStatement()
@@ -551,7 +709,7 @@ internal sealed class Parser : IDisposable
     private AssignmentStatementSyntax ParseAssignmentStatement()
     {
         var variable = MatchToken(SyntaxKind.VariableToken);
-        var equals = MatchToken(SyntaxKind.EqualsToken);
+        var equals = NextToken();
         var expression = ParseExpression();
         return new AssignmentStatementSyntax(variable, equals, expression);
     }
@@ -615,6 +773,33 @@ internal sealed class Parser : IDisposable
             left = new BinaryExpressionSyntax(left, operatorToken, right);
         }
 
+        if (parentPrecedence == 0 && IsAssignmentOperator(Current.Kind))
+        {
+            var operatorToken = NextToken();
+            left = new AssignmentExpressionSyntax(left, operatorToken, ParseExpression());
+        }
+
+        if (parentPrecedence == 0 && Current.Kind == SyntaxKind.PipeToken)
+        {
+            var elements = new List<ExpressionSyntax> { left };
+            var pipes = new List<SyntaxToken>();
+            while (Current.Kind == SyntaxKind.PipeToken)
+            {
+                pipes.Add(NextToken());
+                var stage = ParseExpressionCore(0);
+                if (stage is PipelineExpressionSyntax nested)
+                {
+                    elements.AddRange(nested.Elements);
+                    pipes.AddRange(nested.PipeTokens);
+                }
+                else
+                {
+                    elements.Add(stage);
+                }
+            }
+            left = new PipelineExpressionSyntax(elements, pipes);
+        }
+
         return left;
     }
 
@@ -642,11 +827,48 @@ internal sealed class Parser : IDisposable
     private ExpressionSyntax ParsePrimaryExpression()
     {
         var expression = ParseAtomExpression();
-        while (Current.Kind == SyntaxKind.DotToken)
+        while (true)
         {
-            var dot = NextToken();
-            var member = MatchToken(SyntaxKind.IdentifierToken);
-            expression = new MemberAccessExpressionSyntax(expression, dot, member);
+            if (Current.Kind == SyntaxKind.DotToken)
+            {
+                var dot = NextToken();
+                expression = new MemberAccessExpressionSyntax(
+                    expression, dot, MatchToken(SyntaxKind.IdentifierToken));
+            }
+            else if (Current.Kind == SyntaxKind.ColonColonToken)
+            {
+                var separator = NextToken();
+                expression = new StaticMemberAccessExpressionSyntax(
+                    expression, separator, MatchToken(SyntaxKind.IdentifierToken));
+            }
+            else if (Current.Kind == SyntaxKind.OpenBracketToken)
+            {
+                var open = NextToken();
+                var index = ParseExpression();
+                expression = new IndexExpressionSyntax(
+                    expression, open, index, MatchToken(SyntaxKind.CloseBracketToken));
+            }
+            else if (Current.Kind == SyntaxKind.OpenParenthesisToken)
+            {
+                var open = NextToken();
+                var arguments = new List<ExpressionSyntax>();
+                while (Current.Kind is not (SyntaxKind.CloseParenthesisToken or SyntaxKind.EndOfFileToken))
+                {
+                    arguments.Add(ParseExpression());
+                    if (Current.Kind == SyntaxKind.CommaToken) NextRawToken(); else break;
+                }
+                expression = new InvocationExpressionSyntax(
+                    expression, open, arguments, MatchToken(SyntaxKind.CloseParenthesisToken));
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        if (Current.Kind is SyntaxKind.PlusPlusToken or SyntaxKind.MinusMinusToken)
+        {
+            expression = new PostfixUnaryExpressionSyntax(expression, NextToken());
         }
 
         return expression;
@@ -656,6 +878,16 @@ internal sealed class Parser : IDisposable
     {
         switch (Current.Kind)
         {
+            case SyntaxKind.AmpersandToken:
+            case SyntaxKind.DotToken:
+                return ParseInvocationOperatorExpression();
+            case SyntaxKind.OpenBracketToken:
+                var type = ParseTypeExpression();
+                return CanStartExpression(Current.Kind)
+                    ? new CastExpressionSyntax(type, ParseExpression(SyntaxFacts.GetUnaryPrecedence(SyntaxKind.NotToken)))
+                    : type;
+            case SyntaxKind.OpenBraceToken:
+                return new ScriptBlockExpressionSyntax(ParseBlockStatement());
             case SyntaxKind.AtParenthesisToken:
                 return ParseArrayExpression();
             case SyntaxKind.AtBraceToken:
@@ -685,6 +917,33 @@ internal sealed class Parser : IDisposable
                 var missing = MatchToken(SyntaxKind.NumberToken);
                 return new LiteralExpressionSyntax(missing, 0L);
         }
+    }
+
+    private InvocationOperatorExpressionSyntax ParseInvocationOperatorExpression()
+    {
+        var operatorToken = NextToken();
+        var command = ParsePrimaryExpression();
+        var arguments = new List<ExpressionSyntax>();
+        while (CanStartCommandArgument(Current.Kind)) arguments.Add(ParseCommandArgument());
+        return new InvocationOperatorExpressionSyntax(operatorToken, command, arguments);
+    }
+
+    private TypeExpressionSyntax ParseTypeExpression()
+    {
+        var open = MatchToken(SyntaxKind.OpenBracketToken);
+        var start = Current.Span.Start;
+        var end = start;
+        var nested = 0;
+        while (Current.Kind != SyntaxKind.EndOfFileToken)
+        {
+            if (Current.Kind == SyntaxKind.CloseBracketToken && nested == 0) break;
+            if (Current.Kind == SyntaxKind.OpenBracketToken) nested++;
+            else if (Current.Kind == SyntaxKind.CloseBracketToken) nested--;
+            if (nested == 0 && Current.Kind is SyntaxKind.NewLineToken or SyntaxKind.OpenBraceToken) break;
+            end = NextRawToken().Span.End;
+        }
+        var name = new SyntaxToken(SyntaxKind.IdentifierToken, _source, TextSpan.FromBounds(start, end));
+        return new TypeExpressionSyntax(open, name, MatchToken(SyntaxKind.CloseBracketToken));
     }
 
     private ArrayExpressionSyntax ParseArrayExpression()
@@ -836,6 +1095,18 @@ internal sealed class Parser : IDisposable
     private static bool IsSeparator(SyntaxKind kind) =>
         kind is SyntaxKind.NewLineToken or SyntaxKind.SemicolonToken;
 
+    private static bool IsAssignmentOperator(SyntaxKind kind) => kind is
+        SyntaxKind.EqualsToken or SyntaxKind.PlusEqualsToken or SyntaxKind.MinusEqualsToken or
+        SyntaxKind.StarEqualsToken or SyntaxKind.SlashEqualsToken;
+
+    private static bool CanStartExpression(SyntaxKind kind) => kind is
+        SyntaxKind.NumberToken or SyntaxKind.StringToken or SyntaxKind.VariableToken or
+        SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or SyntaxKind.NullKeyword or
+        SyntaxKind.IdentifierToken or SyntaxKind.OpenParenthesisToken or SyntaxKind.OpenBracketToken or
+        SyntaxKind.AtParenthesisToken or SyntaxKind.AtBraceToken or SyntaxKind.OpenBraceToken or
+        SyntaxKind.PlusToken or SyntaxKind.MinusToken or SyntaxKind.NotToken or
+        SyntaxKind.AmpersandToken or SyntaxKind.DotToken;
+
     private static bool IsExpressionBoundary(SyntaxKind kind) =>
         IsSeparator(kind) || kind is SyntaxKind.EndOfFileToken or
             SyntaxKind.CloseParenthesisToken or SyntaxKind.CloseBraceToken;
@@ -956,11 +1227,31 @@ internal sealed class Parser : IDisposable
             Peek(offset).Kind is SyntaxKind.EndOfFileToken or SyntaxKind.CloseBraceToken);
     }
 
+    private bool IsPostfixExpressionStatement() =>
+        Current.Kind == SyntaxKind.OpenBracketToken ||
+        Current.Kind == SyntaxKind.VariableToken && Peek(1).Kind is
+            SyntaxKind.DotToken or SyntaxKind.OpenBracketToken or SyntaxKind.OpenParenthesisToken;
+
+    private bool IsPipelineExpressionStatement()
+    {
+        var depth = 0;
+        for (var offset = 0; ; offset++)
+        {
+            var kind = Peek(offset).Kind;
+            if (kind is SyntaxKind.EndOfFileToken or SyntaxKind.CloseBraceToken ||
+                depth == 0 && IsSeparator(kind)) return false;
+            if (kind is SyntaxKind.OpenParenthesisToken or SyntaxKind.AtParenthesisToken or
+                SyntaxKind.OpenBraceToken or SyntaxKind.AtBraceToken) depth++;
+            else if (kind is SyntaxKind.CloseParenthesisToken) depth--;
+            else if (kind == SyntaxKind.PipeToken && depth == 0) return true;
+        }
+    }
+
     private static bool CanStartCommandArgument(SyntaxKind kind) => kind is
         SyntaxKind.IdentifierToken or SyntaxKind.ParameterToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
         SyntaxKind.NumberToken or SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or
         SyntaxKind.NullKeyword or SyntaxKind.OpenParenthesisToken or SyntaxKind.AtParenthesisToken or
-        SyntaxKind.AtBraceToken;
+        SyntaxKind.AtBraceToken or SyntaxKind.OpenBraceToken;
 
     private static bool TryGetCloseKind(SyntaxKind openKind, out SyntaxKind closeKind)
     {
@@ -989,7 +1280,7 @@ internal sealed class Parser : IDisposable
     {
         SyntaxKind.IfKeyword => candidate is SyntaxKind.ElseIfKeyword or SyntaxKind.ElseKeyword,
         SyntaxKind.TryKeyword => candidate is SyntaxKind.CatchKeyword or SyntaxKind.FinallyKeyword,
-        SyntaxKind.DoKeyword => candidate == SyntaxKind.WhileKeyword,
+        SyntaxKind.DoKeyword => candidate is SyntaxKind.WhileKeyword or SyntaxKind.UntilKeyword,
         _ => false,
     };
 

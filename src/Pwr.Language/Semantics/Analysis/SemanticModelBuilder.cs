@@ -91,7 +91,77 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             case ContinueStatementSyntax continueStatement:
                 BindLoopControl(continueStatement, continueStatement.ContinueKeyword);
                 break;
+            case ForStatementSyntax forStatement:
+                BindFor(forStatement);
+                break;
+            case DoStatementSyntax doStatement:
+                BindDo(doStatement);
+                break;
+            case SwitchStatementSyntax switchStatement:
+                BindSwitch(switchStatement);
+                break;
+            case TryStatementSyntax tryStatement:
+                BindTry(tryStatement);
+                break;
+            case ThrowStatementSyntax throwStatement:
+                if (throwStatement.Expression is not null) _ = BindExpression(throwStatement.Expression);
+                _types[throwStatement] = TypeSymbol.Void;
+                break;
+            case ExitStatementSyntax exitStatement:
+                if (exitStatement.Expression is not null) _ = BindExpression(exitStatement.Expression);
+                _types[exitStatement] = TypeSymbol.Void;
+                break;
+            case LabeledStatementSyntax labeled:
+                BindStatement(labeled.Statement);
+                _types[labeled] = TypeSymbol.Void;
+                break;
         }
+    }
+
+    private void BindFor(ForStatementSyntax statement)
+    {
+        if (statement.Initializer is not null) _ = BindExpression(statement.Initializer);
+        if (statement.Condition is not null) _ = BindExpression(statement.Condition);
+        _loopDepth++;
+        try { foreach (var child in statement.Body.Statements) BindStatement(child); }
+        finally { _loopDepth--; }
+        if (statement.Iterator is not null) _ = BindExpression(statement.Iterator);
+        _types[statement] = TypeSymbol.Void;
+    }
+
+    private void BindDo(DoStatementSyntax statement)
+    {
+        _loopDepth++;
+        try { foreach (var child in statement.Body.Statements) BindStatement(child); }
+        finally { _loopDepth--; }
+        _ = BindExpression(statement.Condition);
+        _types[statement] = TypeSymbol.Void;
+    }
+
+    private void BindSwitch(SwitchStatementSyntax statement)
+    {
+        _ = BindExpression(statement.Condition);
+        _loopDepth++;
+        try
+        {
+            foreach (var clause in statement.Clauses)
+            {
+                if (clause.Label is not null) _ = BindExpression(clause.Label);
+                foreach (var child in clause.Body.Statements) BindStatement(child);
+            }
+        }
+        finally { _loopDepth--; }
+        _types[statement] = TypeSymbol.Void;
+    }
+
+    private void BindTry(TryStatementSyntax statement)
+    {
+        foreach (var child in statement.Body.Statements) BindStatement(child);
+        foreach (var clause in statement.Catches)
+            foreach (var child in clause.Body.Statements) BindStatement(child);
+        if (statement.FinallyClause is not null)
+            foreach (var child in statement.FinallyClause.Body.Statements) BindStatement(child);
+        _types[statement] = TypeSymbol.Void;
     }
 
     private void BindWhile(WhileStatementSyntax statement)
@@ -503,10 +573,119 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             MemberAccessExpressionSyntax member => BindMember(member),
             ArrayExpressionSyntax array => BindArray(array),
             HashtableExpressionSyntax hashtable => BindHashtable(hashtable),
+            TypeExpressionSyntax typeExpression => BindTypeExpression(typeExpression),
+            CastExpressionSyntax cast => BindCast(cast),
+            IndexExpressionSyntax index => BindIndex(index),
+            InvocationExpressionSyntax invocation => BindInvocation(invocation),
+            StaticMemberAccessExpressionSyntax member => BindStaticMember(member),
+            PipelineExpressionSyntax pipeline => BindPipeline(pipeline),
+            ScriptBlockExpressionSyntax scriptBlock => BindScriptBlock(scriptBlock),
+            AssignmentExpressionSyntax assignment => BindAssignmentExpression(assignment),
+            PostfixUnaryExpressionSyntax postfix => BindExpression(postfix.Operand),
+            InvocationOperatorExpressionSyntax invocationOperator => BindInvocationOperator(invocationOperator),
             _ => TypeSymbol.Error,
         };
         _types[expression] = type;
         return type;
+    }
+
+    private TypeSymbol BindInvocationOperator(InvocationOperatorExpressionSyntax expression)
+    {
+        _ = BindExpression(expression.Command);
+        foreach (var argument in expression.Arguments) _ = BindExpression(argument);
+        return TypeSymbol.Any;
+    }
+
+    private TypeSymbol BindTypeExpression(TypeExpressionSyntax expression)
+    {
+        var type = TypeSymbol.Lookup(expression.Name.Text);
+        if (type is null && resolver is not null && resolver.TryResolveType(expression.Name.Text, out var resolved))
+        {
+            type = resolved;
+        }
+        return type ?? TypeSymbol.Any;
+    }
+
+    private TypeSymbol BindCast(CastExpressionSyntax expression)
+    {
+        _ = BindExpression(expression.Expression);
+        return BindExpression(expression.Type);
+    }
+
+    private TypeSymbol BindIndex(IndexExpressionSyntax expression)
+    {
+        var receiver = BindExpression(expression.Expression);
+        _ = BindExpression(expression.Index);
+        var type = expression.Expression is VariableExpressionSyntax variable &&
+            variable.Variable.Text.Equals("$matches", StringComparison.OrdinalIgnoreCase)
+                ? TypeSymbol.String
+                : receiver.ElementType ?? TypeSymbol.Any;
+        if (expression.Expression is VariableExpressionSyntax indexedVariable &&
+            indexedVariable.Variable.Text.Equals("$matches", StringComparison.OrdinalIgnoreCase))
+        {
+            var indexedSymbol = new SemanticSymbol(
+                indexedVariable.Variable.Source.GetText(expression.Span),
+                SemanticSymbolKind.Variable,
+                type,
+                expression.Span,
+                description: "Text captured by the most recent successful regular-expression match.");
+            Record(expression, type, indexedSymbol);
+            AddOccurrence(indexedSymbol, expression.Span, type, SemanticOccurrenceRole.Read);
+        }
+        return type;
+    }
+
+    private TypeSymbol BindInvocation(InvocationExpressionSyntax expression)
+    {
+        _ = BindExpression(expression.Expression);
+        foreach (var argument in expression.Arguments) _ = BindExpression(argument);
+        return TypeSymbol.Any;
+    }
+
+    private TypeSymbol BindStaticMember(StaticMemberAccessExpressionSyntax expression)
+    {
+        _ = BindExpression(expression.Expression);
+        return TypeSymbol.Any;
+    }
+
+    private TypeSymbol BindPipeline(PipelineExpressionSyntax expression)
+    {
+        var type = TypeSymbol.Void;
+        foreach (var element in expression.Elements) type = BindExpression(element);
+        return type;
+    }
+
+    private TypeSymbol BindScriptBlock(ScriptBlockExpressionSyntax expression)
+    {
+        foreach (var statement in expression.Block.Statements) BindStatement(statement);
+        return TypeSymbol.Any;
+    }
+
+    private TypeSymbol BindAssignmentExpression(AssignmentExpressionSyntax expression)
+    {
+        var valueType = BindExpression(expression.Expression);
+        if (expression.Target is VariableExpressionSyntax variable)
+        {
+            if (!_variables.TryGetValue(variable.Variable.Text, out var state))
+            {
+                var symbol = new SemanticSymbol(variable.Variable.Text, SemanticSymbolKind.Variable,
+                    TypeSymbol.Any, variable.Variable.Span);
+                state = new VariableState(symbol, valueType);
+                _variables.Add(symbol.Name, state);
+            }
+            else if (valueType != TypeSymbol.Error)
+            {
+                state.FlowType = valueType;
+            }
+            Record(variable, state.FlowType, state.Symbol);
+            Record(variable.Variable, state.FlowType, state.Symbol);
+            AddOccurrence(state.Symbol, variable.Variable.Span, state.FlowType, SemanticOccurrenceRole.Write);
+        }
+        else
+        {
+            _ = BindExpression(expression.Target);
+        }
+        return valueType;
     }
 
     private static TypeSymbol BindLiteral(LiteralExpressionSyntax literal) => literal.Value switch
@@ -596,6 +775,26 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         if (binary.OperatorToken.Kind is SyntaxKind.EqualsEqualsToken or SyntaxKind.NotEqualsToken)
         {
             return TypeSymbol.Bool;
+        }
+
+        if (binary.OperatorToken.Kind == SyntaxKind.InToken)
+        {
+            return TypeSymbol.Bool;
+        }
+
+        if (binary.OperatorToken.Kind == SyntaxKind.AsToken)
+        {
+            return TypeSymbol.Any;
+        }
+
+        if (binary.OperatorToken.Kind is SyntaxKind.JoinToken or SyntaxKind.FormatToken)
+        {
+            return TypeSymbol.String;
+        }
+
+        if (binary.OperatorToken.Kind == SyntaxKind.RangeToken)
+        {
+            return TypeSymbol.Any;
         }
 
         if (binary.OperatorToken.Kind is

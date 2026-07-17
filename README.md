@@ -53,6 +53,11 @@ tree for functions and resolved calls through `Compilation.GetBoundProgram()`.
 Command execution, pipelines, and the broader PowerShell grammar are subsequent
 compatibility slices.
 
+The recoverable syntax API is broader than the executable slice. It exposes
+first-class nodes for pipelines, script blocks, casts, indexing, member calls,
+`for`, `foreach`, `while`, `do`, `switch`, exceptions, termination statements,
+and labelled loop control so lint rules can inspect source without executing it.
+
 ```powershell
 dotnet build Pwr.slnx
 dotnet test --solution Pwr.slnx

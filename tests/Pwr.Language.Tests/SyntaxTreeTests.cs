@@ -93,15 +93,12 @@ public sealed class SyntaxTreeTests
         await Assert.That(tree.Diagnostics).Count().IsEqualTo(0);
         await Assert.That(tree.TokenCount).IsGreaterThan(50);
         await Assert.That(tree.Root.Statements.OfType<FunctionDeclarationSyntax>().Count()).IsEqualTo(1);
-        await Assert.That(tree.Root.Statements.OfType<CompoundStatementSyntax>().Count()).IsEqualTo(1);
+        await Assert.That(tree.Root.Statements.OfType<TryStatementSyntax>().Count()).IsEqualTo(1);
         var function = tree.Root.Statements.OfType<FunctionDeclarationSyntax>().Single();
         await Assert.That(function.Body.Statements.OfType<IfStatementSyntax>().Count()).IsEqualTo(1);
-        await Assert.That(tree.StructuralNodeCount).IsGreaterThan(9);
-        await Assert.That(
-            tree.Root.Statements
-                .OfType<CompoundStatementSyntax>()
-                .SelectMany(statement => statement.Groups)
-            .Count()).IsGreaterThan(0);
+        await Assert.That(tree.StructuralNodeCount).IsGreaterThan(0);
+        var tryStatement = tree.Root.Statements.OfType<TryStatementSyntax>().Single();
+        await Assert.That(tryStatement.FinallyClause).IsNotNull();
     }
 
     [Test]

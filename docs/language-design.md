@@ -99,8 +99,8 @@ expression statements because PowerShell writes both to the success stream.
 No output produces `void`, one common output type is retained, and conflicting
 or dynamic output becomes `any`. Function bodies are bound before top-level
 executable statements, so a forward top-level call receives the inferred type.
-Outputs inside control-flow constructs not yet represented by compiler syntax
-remain conservative.
+Outputs inside newly parsed control-flow constructs remain conservative until
+their CFG and fixed-point data-flow lowering is implemented.
 
 `if`, `elseif`, and `else` clauses are first-class recoverable syntax. Each
 branch starts from the same incoming flow state; exhaustive branches retain a
@@ -119,15 +119,26 @@ loops may execute zero times, body writes merge with the incoming state and
 become `any` when the paths disagree. The loop variable remains visible after
 `foreach`, matching PowerShell's scope behavior, but is conservatively `any`
 when the collection may be empty. Bare `break` and `continue` are diagnosed
-outside a loop without preventing later statements from binding. Labelled loop
-control remains structurally preserved until label binding is implemented.
+outside a loop without preventing later statements from binding. Labelled loops
+and labelled `break`/`continue` are first-class recoverable syntax; validating
+label targets belongs to the data-flow/linter pass.
 
 Loop control flow uses the same lazy graph. A loop condition has true and false
 successors, ordinary body exits and `continue` form back edges to the condition,
 and `break` targets the post-loop block. Nested loops use the innermost loop's
-targets. Traditional `for`, `do`, and `switch` forms remain structurally
-preserved until their expression and clause grammars can be represented without
-silently mis-parsing valid PowerShell.
+targets. Traditional `for`, `do while`, `do until`, and `switch` forms are
+first-class recoverable syntax, as are `try`/`catch`/`finally`, `throw`, and
+`exit`. Assignment and compound-assignment expressions plus postfix increment
+and decrement support `for` clauses without token-group fallbacks. Pipelines,
+script-block arguments, casts, type expressions, indexing, instance/static
+member access, and invocation are explicit expression nodes. Missing
+delimiters retain these nodes and their children, giving syntax-driven linter
+rules a stable surface.
+
+Script attributes such as `[CmdletBinding()]` and parameter attributes such as
+`[Parameter()]` and validation annotations are distinct from type constraints.
+Attribute names and argument expressions remain directly queryable, while a
+parameter retains its ordered attribute list and optional type constraint.
 
 These are folders and namespaces inside one assembly for now. They should
 become separate assemblies only if profiling or independent consumers justify

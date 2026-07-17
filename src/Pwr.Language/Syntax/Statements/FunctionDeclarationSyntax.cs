@@ -19,14 +19,17 @@ public sealed class TypeConstraintSyntax(
 }
 
 public sealed class ParameterSyntax(
+    IReadOnlyList<AttributeSyntax> attributes,
     TypeConstraintSyntax? typeConstraint,
     SyntaxToken variable) : SyntaxNode
 {
     public override SyntaxKind Kind => SyntaxKind.Parameter;
 
-    public override TextSpan Span => TypeConstraint is null
-        ? Variable.Span
-        : TextSpan.FromBounds(TypeConstraint.Span.Start, Variable.Span.End);
+    public override TextSpan Span => TextSpan.FromBounds(
+        Attributes.Count > 0 ? Attributes[0].Span.Start : TypeConstraint?.Span.Start ?? Variable.Span.Start,
+        Variable.Span.End);
+
+    public IReadOnlyList<AttributeSyntax> Attributes { get; } = attributes;
 
     public TypeConstraintSyntax? TypeConstraint { get; } = typeConstraint;
 

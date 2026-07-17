@@ -99,6 +99,8 @@ public static class DocumentAnalyzer
         var compilerOccurrences = semanticModel.Occurrences
             .Where(occurrence => occurrence.ScopeDepth == 0 &&
                 occurrence.Symbol.Kind is not (SemanticSymbolKind.Function or SemanticSymbolKind.Parameter))
+            .OrderBy(occurrence => occurrence.Span.Start)
+            .ThenByDescending(occurrence => occurrence.Span.Length)
             .ToArray();
         var occurrences = compilerOccurrences
             .Select(occurrence => CreateOccurrence(occurrence, source))

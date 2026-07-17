@@ -515,7 +515,7 @@ public sealed class SemanticModelTests
     }
 
     [Test]
-    public async Task LabelledLoopControl_RemainsStructurallyPreserved()
+    public async Task LabelledLoopControl_HasFirstClassRecoverableSyntax()
     {
         const string source = "break outer\ncontinue outer";
         using var compilation = Compilation.CreateScript(source);
@@ -523,9 +523,13 @@ public sealed class SemanticModelTests
         var model = compilation.GetSemanticModel();
 
         await Assert.That(compilation.SyntaxTree.Root.Statements).Count().IsEqualTo(2);
-        await Assert.That(compilation.SyntaxTree.Root.Statements.All(statement =>
-            statement is GenericStatementSyntax)).IsTrue();
-        await Assert.That(compilation.GetDiagnostics(model)).IsEmpty();
+        await Assert.That(compilation.SyntaxTree.Root.Statements[0]).IsTypeOf<BreakStatementSyntax>();
+        await Assert.That(((BreakStatementSyntax)compilation.SyntaxTree.Root.Statements[0]).Label!.Text)
+            .IsEqualTo("outer");
+        await Assert.That(compilation.SyntaxTree.Root.Statements[1]).IsTypeOf<ContinueStatementSyntax>();
+        await Assert.That(((ContinueStatementSyntax)compilation.SyntaxTree.Root.Statements[1]).Label!.Text)
+            .IsEqualTo("outer");
+        await Assert.That(compilation.GetDiagnostics(model)).Count().IsEqualTo(2);
     }
 
     [Test]

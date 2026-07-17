@@ -96,6 +96,30 @@ internal ref struct Lexer
             return Token(SyntaxKind.PlusEqualsToken, start, 2);
         }
 
+        if (Current == (byte)'-' && Peek(1) == (byte)'-')
+        {
+            _reader.Advance(2);
+            return Token(SyntaxKind.MinusMinusToken, start, 2);
+        }
+
+        if (Current == (byte)'-' && Peek(1) == (byte)'=')
+        {
+            _reader.Advance(2);
+            return Token(SyntaxKind.MinusEqualsToken, start, 2);
+        }
+
+        if (Current == (byte)'*' && Peek(1) == (byte)'=')
+        {
+            _reader.Advance(2);
+            return Token(SyntaxKind.StarEqualsToken, start, 2);
+        }
+
+        if (Current == (byte)'/' && Peek(1) == (byte)'=')
+        {
+            _reader.Advance(2);
+            return Token(SyntaxKind.SlashEqualsToken, start, 2);
+        }
+
         if (Current == (byte)'.' && Peek(1) == (byte)'.')
         {
             _reader.Advance(2);
@@ -327,6 +351,7 @@ internal ref struct Lexer
         if (EqualsAsciiIgnoreCase(text, "for"u8)) return SyntaxKind.ForKeyword;
         if (EqualsAsciiIgnoreCase(text, "in"u8)) return SyntaxKind.InKeyword;
         if (EqualsAsciiIgnoreCase(text, "while"u8)) return SyntaxKind.WhileKeyword;
+        if (EqualsAsciiIgnoreCase(text, "until"u8)) return SyntaxKind.UntilKeyword;
         if (EqualsAsciiIgnoreCase(text, "do"u8)) return SyntaxKind.DoKeyword;
         if (EqualsAsciiIgnoreCase(text, "switch"u8)) return SyntaxKind.SwitchKeyword;
         if (EqualsAsciiIgnoreCase(text, "try"u8)) return SyntaxKind.TryKeyword;
