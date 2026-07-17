@@ -18,7 +18,13 @@ public sealed record LspInlayHint(LspPosition Position, string Label, int Kind);
 
 public sealed record LspLocation(string Uri, LspRange Range);
 
-public sealed record LspCompletionItem(string Label, int Kind, string? Detail = null, string? Documentation = null);
+public sealed record LspCompletionItem(
+    string Label,
+    int Kind,
+    string? Detail = null,
+    string? Documentation = null,
+    LspRange? TextEditRange = null,
+    string? NewText = null);
 
 public sealed class DocumentAnalysis(
     IReadOnlyList<LspDiagnostic> diagnostics,

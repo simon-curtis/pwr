@@ -195,6 +195,83 @@ public sealed class LanguageServerHostTests
         }
     }
 
+    [Test]
+    public async Task Run_CompletesUserDefinedFunctionParameters()
+    {
+        const string text = "function Read-SqlcmdBatches { param([string[]]$Lines, [hashtable]$Vars, " +
+            "[StringBuilder]$Sb, [List[string]]$Batches) }\nRead-SqlcmdBatches ";
+        var input = new MemoryStream();
+        WriteMessage(input, JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            method = "textDocument/didOpen",
+            @params = new
+            {
+                textDocument = new { uri = "file:///parameters.ps1", version = 1, text },
+            },
+        }));
+        WriteMessage(input, """{"jsonrpc":"2.0","id":1,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///parameters.ps1"},"position":{"line":1,"character":19}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":2,"method":"shutdown"}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"exit"}""");
+        input.Position = 0;
+        var output = new MemoryStream();
+
+        var exitCode = await LanguageServerHost.RunAsync(input, output, TextWriter.Null, CancellationToken.None);
+
+        await Assert.That(exitCode).IsEqualTo(0);
+        var messages = ReadMessages(output);
+        var completions = messages[1].RootElement.GetProperty("result");
+        var labels = completions.EnumerateArray()
+            .Select(item => item.GetProperty("label").GetString()!)
+            .ToArray();
+        await Assert.That(labels).IsEquivalentTo(["-Batches", "-Lines", "-Sb", "-Vars"]);
+        var vars = completions.EnumerateArray().Single(item =>
+            item.GetProperty("label").GetString() == "-Vars");
+        await Assert.That(vars.GetProperty("detail").GetString()).IsEqualTo("[hashtable]$Vars");
+        foreach (var message in messages)
+        {
+            message.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task Run_FunctionParameterCompletionReplacesTypedDash()
+    {
+        const string text = "function Read-SqlcmdBatches { param([string[]]$Lines) }\nRead-SqlcmdBatches -";
+        var input = new MemoryStream();
+        WriteMessage(input, JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            method = "textDocument/didOpen",
+            @params = new
+            {
+                textDocument = new { uri = "file:///dash.ps1", version = 1, text },
+            },
+        }));
+        WriteMessage(input, """{"jsonrpc":"2.0","id":1,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///dash.ps1"},"position":{"line":1,"character":20}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":2,"method":"shutdown"}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"exit"}""");
+        input.Position = 0;
+        var output = new MemoryStream();
+
+        var exitCode = await LanguageServerHost.RunAsync(input, output, TextWriter.Null, CancellationToken.None);
+
+        await Assert.That(exitCode).IsEqualTo(0);
+        var messages = ReadMessages(output);
+        var item = messages[1].RootElement.GetProperty("result")[0];
+        await Assert.That(item.GetProperty("label").GetString()).IsEqualTo("-Lines");
+        var edit = item.GetProperty("textEdit");
+        await Assert.That(edit.GetProperty("newText").GetString()).IsEqualTo("-Lines");
+        await Assert.That(edit.GetProperty("range").GetProperty("start").GetProperty("character").GetInt32())
+            .IsEqualTo(19);
+        await Assert.That(edit.GetProperty("range").GetProperty("end").GetProperty("character").GetInt32())
+            .IsEqualTo(20);
+        foreach (var message in messages)
+        {
+            message.Dispose();
+        }
+    }
+
     private static void WriteMessage(Stream stream, string json)
     {
         var body = Encoding.UTF8.GetBytes(json);

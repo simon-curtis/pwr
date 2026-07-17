@@ -178,6 +178,8 @@ Auto-complete suggests in-scope variables, PowerShell automatic variables,
 user-defined functions, built-in commands and aliases, and language keywords.
 Variable completion is triggered explicitly after `$`; command-name completion
 also triggers after `-` and includes command syntax and synopsis details.
+After a user-defined function name, completion suggests its named parameters
+with their declared types, including partial flag filtering such as `-V`.
 `Get-ChildItem -File` infers `FileInfo` output, while `@(...)` promotes it to
 `FileInfo[]`; function-local foreach variables then inherit `FileInfo`.
 Empty hashtables grow structural types through indexed assignments. Guarded

@@ -308,6 +308,16 @@ public static class LanguageServerHost
                     writer.WriteEndObject();
                 }
 
+                if (item.TextEditRange is not null && item.NewText is not null)
+                {
+                    writer.WritePropertyName("textEdit");
+                    writer.WriteStartObject();
+                    writer.WritePropertyName("range");
+                    WriteRange(writer, item.TextEditRange);
+                    writer.WriteString("newText", item.NewText);
+                    writer.WriteEndObject();
+                }
+
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
