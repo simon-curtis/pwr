@@ -89,6 +89,12 @@ public static class LanguageServerHost
                             await DefinitionAsync(connection, documents, message, definitionId, cancellationToken).ConfigureAwait(false);
                         }
                         break;
+                    case "textDocument/completion":
+                        if (message.Id is { } completionId)
+                        {
+                            await CompletionAsync(connection, documents, message, completionId, cancellationToken).ConfigureAwait(false);
+                        }
+                        break;
                     case "textDocument/inlayHint":
                         if (message.Id is { } inlayHintId)
                         {
@@ -269,6 +275,45 @@ public static class LanguageServerHost
         return WriteResultAsync(connection, id, writer => WriteLocation(writer, definition), cancellationToken);
     }
 
+    private static ValueTask CompletionAsync(
+        LspConnection connection,
+        IReadOnlyDictionary<string, DocumentState> documents,
+        IncomingMessage message,
+        JsonRpcId id,
+        CancellationToken cancellationToken)
+    {
+        var uri = Require(message.Uri, "uri");
+        var items = message.Line >= 0 && message.Character >= 0 && documents.TryGetValue(uri, out var state)
+            ? CompletionProvider.GetCompletions(state.Text, state.Analysis, new LspPosition(message.Line, message.Character))
+            : [];
+        return WriteResultAsync(connection, id, writer =>
+        {
+            writer.WriteStartArray();
+            foreach (var item in items)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("label", item.Label);
+                writer.WriteNumber("kind", item.Kind);
+                if (item.Detail is not null)
+                {
+                    writer.WriteString("detail", item.Detail);
+                }
+
+                if (item.Documentation is not null)
+                {
+                    writer.WritePropertyName("documentation");
+                    writer.WriteStartObject();
+                    writer.WriteString("kind", "markdown");
+                    writer.WriteString("value", item.Documentation);
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }, cancellationToken);
+    }
+
     private static ValueTask PublishDiagnosticsAsync(
         LspConnection connection,
         string uri,
@@ -305,6 +350,14 @@ public static class LanguageServerHost
             writer.WriteBoolean("hoverProvider", true);
             writer.WriteBoolean("definitionProvider", true);
             writer.WriteBoolean("inlayHintProvider", true);
+            writer.WritePropertyName("completionProvider");
+            writer.WriteStartObject();
+            writer.WritePropertyName("triggerCharacters");
+            writer.WriteStartArray();
+            writer.WriteStringValue("$");
+            writer.WriteStringValue("-");
+            writer.WriteEndArray();
+            writer.WriteEndObject();
             writer.WritePropertyName("textDocumentSync");
             writer.WriteStartObject();
             writer.WriteBoolean("openClose", true);

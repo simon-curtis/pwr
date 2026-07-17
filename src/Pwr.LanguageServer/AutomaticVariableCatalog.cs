@@ -66,6 +66,8 @@ internal static class AutomaticVariableCatalog
     public static bool TryGet(string name, out AutomaticVariableDefinition definition) =>
         Variables.TryGetValue(name, out definition!);
 
+    public static IEnumerable<AutomaticVariableDefinition> Definitions => Variables.Values;
+
     private static AutomaticVariableDefinition String(string name, string description) =>
         new(name, TypeSymbol.String, TypeSymbol.String.Name, description);
 

@@ -18,6 +18,8 @@ public sealed record LspInlayHint(LspPosition Position, string Label, int Kind);
 
 public sealed record LspLocation(string Uri, LspRange Range);
 
+public sealed record LspCompletionItem(string Label, int Kind, string? Detail = null, string? Documentation = null);
+
 public sealed class DocumentAnalysis(
     IReadOnlyList<LspDiagnostic> diagnostics,
     IReadOnlyList<SymbolOccurrence> occurrences,
@@ -27,9 +29,11 @@ public sealed class DocumentAnalysis(
 
     public IReadOnlyList<LspInlayHint> InlayHints { get; } = inlayHints;
 
+    internal IReadOnlyList<SymbolOccurrence> Occurrences { get; } = occurrences;
+
     public LspLocation? GetDefinition(LspPosition position, string uri)
     {
-        foreach (var occurrence in occurrences)
+        foreach (var occurrence in Occurrences)
         {
             if (occurrence.DefinitionRange is not null && Contains(occurrence.Range, position))
             {
@@ -42,7 +46,7 @@ public sealed class DocumentAnalysis(
 
     public LspHover? GetHover(LspPosition position)
     {
-        foreach (var occurrence in occurrences)
+        foreach (var occurrence in Occurrences)
         {
             if (Contains(occurrence.Range, position))
             {
@@ -142,8 +146,53 @@ public static class DocumentAnalyzer
             occurrences,
             hints,
             diagnostics);
+        AddUndeclaredVariableDiagnostics(source, powerShellParser, occurrences, diagnostics);
 
         return new DocumentAnalysis(diagnostics, occurrences, hints);
+    }
+
+    private static void AddUndeclaredVariableDiagnostics(
+        SourceText source,
+        PowerShellAnalysisParser parser,
+        IReadOnlyList<SymbolOccurrence> occurrences,
+        List<LspDiagnostic> diagnostics)
+    {
+        var text = source.GetText(new TextSpan(0, source.Length));
+        foreach (var variable in parser.Variables)
+        {
+            var byteStart = System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(0, variable.Start));
+            var byteLength = System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(variable.Start, variable.Length));
+            var start = source.GetLspPosition(byteStart);
+            var end = source.GetLspPosition(byteStart + byteLength);
+            var range = new LspRange(
+                new LspPosition(start.Line, start.Column),
+                new LspPosition(end.Line, end.Column));
+            var name = text.Substring(variable.Start, variable.Length);
+            var firstDefinition = occurrences
+                .Where(occurrence => occurrence.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                .Select(occurrence => occurrence.DefinitionRange?.Start)
+                .OfType<LspPosition>()
+                .OrderBy(position => position.Line)
+                .ThenBy(position => position.Character)
+                .FirstOrDefault();
+            if (firstDefinition is null || Compare(firstDefinition, range.Start) <= 0)
+            {
+                continue;
+            }
+
+            diagnostics.Add(new LspDiagnostic(
+                range,
+                Severity: 1,
+                Source: "pwr",
+                Code: "PWR1003",
+                Message: $"Variable '{name}' is used before it is assigned."));
+        }
+    }
+
+    private static int Compare(LspPosition left, LspPosition right)
+    {
+        var line = left.Line.CompareTo(right.Line);
+        return line != 0 ? line : left.Character.CompareTo(right.Character);
     }
 
     internal static LspDiagnostic CreateAnalyzerDiagnostic(

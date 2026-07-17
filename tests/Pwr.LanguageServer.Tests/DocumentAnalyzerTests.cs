@@ -32,6 +32,23 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task VariableReadBeforeAssignment_IsUndeclaredAndHasNoFutureType()
+    {
+        const string text = "$cfg.sddfs\n$cfg = Get-Content -Raw -LiteralPath $cfgPath | ConvertFrom-Json";
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///flow.ps1", text);
+
+        await Assert.That(analysis.GetHover(new LspPosition(0, 2))).IsNull();
+        await Assert.That(analysis.Diagnostics.Any(diagnostic =>
+            diagnostic.Code == "PWR1003" &&
+            diagnostic.Range.Start == new LspPosition(0, 0) &&
+            diagnostic.Message.Contains("$cfg", StringComparison.Ordinal))).IsTrue();
+        var assignedHover = analysis.GetHover(new LspPosition(1, 2)) ??
+            throw new InvalidOperationException("Assigned variable hover was not produced.");
+        await Assert.That(assignedHover.Value).Contains("$cfg:");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_TypedFunction_InfersParametersMembersLoopAndReturnType()
     {
         const string text = """

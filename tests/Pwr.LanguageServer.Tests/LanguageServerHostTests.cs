@@ -142,6 +142,59 @@ public sealed class LanguageServerHostTests
         }
     }
 
+    [Test]
+    public async Task Run_AdvertisesAndReturnsContextAwareCompletions()
+    {
+        var input = new MemoryStream();
+        WriteMessage(input, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///completion.ps1","version":1,"text":"$projectName = 'PWR'\n$pro"}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///completion.ps1"},"position":{"line":1,"character":4}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":3,"method":"shutdown"}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"exit"}""");
+        input.Position = 0;
+        var output = new MemoryStream();
+
+        var exitCode = await LanguageServerHost.RunAsync(input, output, TextWriter.Null, CancellationToken.None);
+
+        await Assert.That(exitCode).IsEqualTo(0);
+        var messages = ReadMessages(output);
+        var capabilities = messages[0].RootElement.GetProperty("result").GetProperty("capabilities");
+        await Assert.That(capabilities.TryGetProperty("completionProvider", out _)).IsTrue();
+        var completions = messages[2].RootElement.GetProperty("result");
+        await Assert.That(completions.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(completions[0].GetProperty("label").GetString()).IsEqualTo("$PROFILE");
+        await Assert.That(completions[1].GetProperty("label").GetString()).IsEqualTo("$projectName");
+        await Assert.That(completions[1].GetProperty("kind").GetInt32()).IsEqualTo(6);
+        foreach (var message in messages)
+        {
+            message.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task Run_DoesNotCompleteVariableDeclaredAfterCursor()
+    {
+        var input = new MemoryStream();
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///future.ps1","version":1,"text":"$c\n$cfg = 42"}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":1,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///future.ps1"},"position":{"line":0,"character":2}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":2,"method":"shutdown"}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"exit"}""");
+        input.Position = 0;
+        var output = new MemoryStream();
+
+        var exitCode = await LanguageServerHost.RunAsync(input, output, TextWriter.Null, CancellationToken.None);
+
+        await Assert.That(exitCode).IsEqualTo(0);
+        var messages = ReadMessages(output);
+        var completions = messages[1].RootElement.GetProperty("result");
+        await Assert.That(completions.EnumerateArray().Any(item =>
+            item.GetProperty("label").GetString() == "$cfg")).IsFalse();
+        foreach (var message in messages)
+        {
+            message.Dispose();
+        }
+    }
+
     private static void WriteMessage(Stream stream, string json)
     {
         var body = Encoding.UTF8.GetBytes(json);

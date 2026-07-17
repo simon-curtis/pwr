@@ -977,7 +977,9 @@ internal static class PowerShellFunctionAnalyzer
                 definitions.TryAdd(name, occurrenceSpan);
             }
 
-            if (variables.TryGetValue(name, out var type))
+            if (definitions.TryGetValue(name, out var definition) &&
+                definition.Start <= occurrenceSpan.Start &&
+                variables.TryGetValue(name, out var type))
             {
                 var occurrence = DocumentAnalyzer.CreateOccurrence(
                     name,

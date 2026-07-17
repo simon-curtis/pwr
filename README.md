@@ -147,6 +147,8 @@ PowerShell semantic enrichment uses a purpose-built lexer and parser shared by
 the hashtable and function analyzers. Strings and comments are consumed as
 atomic tokens, and malformed function bodies produce a contained `PWR1002`
 structural-analysis diagnostic without disabling other language features.
+Variable reads before a declaration or assignment produce `PWR1003`; later
+assignments do not leak inferred types or completion items backward.
 
 Variable hover and inlay hints use the compiler-owned, recoverable semantic
 model across the parsed top-level executable slice. A reassignment can therefore
@@ -172,6 +174,10 @@ Foreach loop variables inherit known collection element types and show an
 inline hint after the declaration, such as `$raw : string` for `[string[]]$Lines`.
 Go to Definition navigates user-defined function calls, named arguments,
 parameters, foreach variables, and function-local reads within the document.
+Auto-complete suggests in-scope variables, PowerShell automatic variables,
+user-defined functions, built-in commands and aliases, and language keywords.
+Variable completion is triggered explicitly after `$`; command-name completion
+also triggers after `-` and includes command syntax and synopsis details.
 `Get-ChildItem -File` infers `FileInfo` output, while `@(...)` promotes it to
 `FileInfo[]`; function-local foreach variables then inherit `FileInfo`.
 Empty hashtables grow structural types through indexed assignments. Guarded

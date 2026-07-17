@@ -108,6 +108,8 @@ internal static class BuiltInCommandCatalog
 
     public static int Count => Commands.Count;
 
+    public static IEnumerable<BuiltInCommandDefinition> Definitions => Commands.Values;
+
     private static FrozenDictionary<string, BuiltInCommandDefinition> CreateCommands()
     {
         var commands = new Dictionary<string, BuiltInCommandDefinition>(StringComparer.OrdinalIgnoreCase);
