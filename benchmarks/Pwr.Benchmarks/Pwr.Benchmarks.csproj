@@ -3,6 +3,8 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
+    <PackageReference Include="System.Management.Automation" Version="7.6.3" />
     <ProjectReference Include="..\..\src\Pwr.Language\Pwr.Language.csproj" />
     <ProjectReference Include="..\..\src\Pwr.LanguageServer\Pwr.LanguageServer.csproj" />
   </ItemGroup>

@@ -1,7 +1,13 @@
 using System.Diagnostics;
 using System.Globalization;
+using Pwr.Benchmarks;
 
 const string defaultFixture = @"D:\git\cma\main\Technical\SourceCode\Databases\CMA_ODS\Development Scripts - will not be deployed\ARM Data Comparison\00 - Rebuild-And-Load.ps1";
+
+if (args.Contains("--benchmark-parser", StringComparer.Ordinal))
+{
+    return ParserBenchmarkRunner.Run(args, defaultFixture);
+}
 
 if (args.Contains("--profile-parser", StringComparer.Ordinal))
 {

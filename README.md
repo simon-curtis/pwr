@@ -76,6 +76,14 @@ For sustained parser profiling (excluding process startup and file I/O):
 dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-parser --script <script.ps1>
 ```
 
+For a statistically rigorous in-process comparison between PWR and PowerShell's
+`System.Management.Automation` parser with BenchmarkDotNet (the fixture is loaded
+before timed operations):
+
+```powershell
+dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --benchmark-parser --script <script.ps1>
+```
+
 Profile complete document analysis, including PowerShell semantic enrichment but
 excluding startup and file I/O:
 
