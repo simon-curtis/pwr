@@ -149,6 +149,8 @@ atomic tokens, and malformed function bodies produce a contained `PWR1002`
 structural-analysis diagnostic without disabling other language features.
 Variable reads before a declaration or assignment produce `PWR1003`; later
 assignments do not leak inferred types or completion items backward.
+Calls to user-defined functions produce `PWR1004` when a named argument's
+statically known type is incompatible with the parameter's declared type.
 
 Variable hover and inlay hints use the compiler-owned, recoverable semantic
 model across the parsed top-level executable slice. A reassignment can therefore

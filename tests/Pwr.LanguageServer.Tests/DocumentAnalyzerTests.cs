@@ -49,6 +49,47 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task UserFunctionCall_ReportsMismatchedNamedArgumentType()
+    {
+        const string text = "function Set-Retry { param([int]$Count, [string[]]$Names) }\n" +
+            "Set-Retry -Count 'three' -Names @('one', 'two')";
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///arguments.ps1", text);
+
+        var diagnostic = analysis.Diagnostics.Single(item => item.Code == "PWR1004");
+        await Assert.That(diagnostic.Message).Contains("parameter '-Count'");
+        await Assert.That(diagnostic.Message).Contains("'string', but 'int' is required");
+        await Assert.That(diagnostic.Range.Start).IsEqualTo(new LspPosition(1, 17));
+        await Assert.That(diagnostic.Range.End).IsEqualTo(new LspPosition(1, 24));
+    }
+
+    [Test]
+    public async Task UserFunctionCall_AcceptsCompatibleNamedArgumentTypes()
+    {
+        const string text = "function Set-Retry { param([int]$Count, [string]$Name) }\n" +
+            "$attempts = 3\nSet-Retry -Count $attempts -Name 'PWR'";
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///arguments.ps1", text);
+
+        await Assert.That(analysis.Diagnostics.Any(item => item.Code == "PWR1004")).IsFalse();
+    }
+
+    [Test]
+    public async Task UserFunctionCall_ReportsMismatchedPositionalArgumentType()
+    {
+        const string text = "function Set-Retry { param([int]$Count, [string]$Name) }\n" +
+            "Set-Retry 3 42";
+
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///arguments.ps1", text);
+
+        var diagnostic = analysis.Diagnostics.Single(item => item.Code == "PWR1004");
+        await Assert.That(diagnostic.Message).Contains("parameter '-Name'");
+        await Assert.That(diagnostic.Message).Contains("'int', but 'string' is required");
+        await Assert.That(diagnostic.Range.Start).IsEqualTo(new LspPosition(1, 12));
+        await Assert.That(diagnostic.Range.End).IsEqualTo(new LspPosition(1, 14));
+    }
+
+    [Test]
     public async Task AnalyzeDocument_TypedFunction_InfersParametersMembersLoopAndReturnType()
     {
         const string text = """

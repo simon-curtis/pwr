@@ -86,8 +86,10 @@ internal static class PowerShellFunctionAnalyzer
                 closeBrace,
                 functions,
                 inferredParameterTypes,
+                documentVariables,
                 occurrences,
-                inlayHints);
+                inlayHints,
+                diagnostics);
         }
     }
 
@@ -100,8 +102,10 @@ internal static class PowerShellFunctionAnalyzer
         int closeBrace,
         IReadOnlyList<FunctionModel> functions,
         IReadOnlyDictionary<ParameterKey, TypeSymbol> inferredParameterTypes,
+        IReadOnlyDictionary<string, TypeSymbol> documentVariables,
         List<SymbolOccurrence> occurrences,
-        List<LspInlayHint> inlayHints)
+        List<LspInlayHint> inlayHints,
+        List<LspDiagnostic> diagnostics)
     {
         var body = text[(openBrace + 1)..closeBrace];
         var bodyOffset = openBrace + 1;
@@ -172,7 +176,9 @@ internal static class PowerShellFunctionAnalyzer
             signature,
             parameters,
             functionDeclarationSpan,
-            occurrences);
+            occurrences,
+            documentVariables,
+            diagnostics);
     }
 
     private static Dictionary<ParameterKey, TypeSymbol> InferParameterTypesFromCallSites(
@@ -1541,7 +1547,9 @@ internal static class PowerShellFunctionAnalyzer
         string signature,
         IReadOnlyList<FunctionParameter> parameters,
         TextSpan declarationSpan,
-        List<SymbolOccurrence> occurrences)
+        List<SymbolOccurrence> occurrences,
+        IReadOnlyDictionary<string, TypeSymbol> variables,
+        List<LspDiagnostic> diagnostics)
     {
         foreach (var call in parser.FindWords(name))
         {
@@ -1557,7 +1565,118 @@ internal static class PowerShellFunctionAnalyzer
                 source,
                 declarationSpan));
             AddFunctionParameterOccurrences(source, text, parser, call, name, parameters, occurrences);
+            AddFunctionArgumentDiagnostics(source, text, call, name, parameters, variables, diagnostics);
         }
+    }
+
+    private static void AddFunctionArgumentDiagnostics(
+        SourceText source,
+        string text,
+        PowerShellAnalysisToken call,
+        string functionName,
+        IReadOnlyList<FunctionParameter> parameters,
+        IReadOnlyDictionary<string, TypeSymbol> variables,
+        List<LspDiagnostic> diagnostics)
+    {
+        var commandEnd = FindCommandEnd(text, call.End);
+        var arguments = ParseArgumentExpressions(text, call.End, commandEnd);
+        var boundParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var positionalIndex = 0;
+        for (var index = 0; index < arguments.Count; index++)
+        {
+            var argument = arguments[index];
+            var argumentText = text.Substring(argument.Start, argument.Length);
+            FunctionParameter? parameter;
+            if (argumentText.StartsWith('-') && argumentText.Length > 1)
+            {
+                parameter = parameters.FirstOrDefault(candidate =>
+                    candidate.Name.Equals(argumentText[1..], StringComparison.OrdinalIgnoreCase));
+                if (parameter is null) continue;
+                boundParameters.Add(parameter.Name);
+                if (parameter.Type == TypeSymbol.Switch) continue;
+                if (++index >= arguments.Count) continue;
+                argument = arguments[index];
+            }
+            else
+            {
+                while (positionalIndex < parameters.Count &&
+                    boundParameters.Contains(parameters[positionalIndex].Name)) positionalIndex++;
+                if (positionalIndex >= parameters.Count) continue;
+                parameter = parameters[positionalIndex++];
+                boundParameters.Add(parameter.Name);
+            }
+
+            var expression = text.Substring(argument.Start, argument.Length);
+            var actualType = InferAssignedExpression(expression, variables);
+            if (IsArgumentCompatible(parameter.Type, actualType))
+            {
+                continue;
+            }
+
+            var span = CreateUtf8Span(text, argument.Start, argument.Length);
+            var start = source.GetLspPosition(span.Start);
+            var end = source.GetLspPosition(span.End);
+            diagnostics.Add(new LspDiagnostic(
+                new LspRange(
+                    new LspPosition(start.Line, start.Column),
+                    new LspPosition(end.Line, end.Column)),
+                Severity: 1,
+                Source: "pwr",
+                Code: "PWR1004",
+                Message: $"Argument for parameter '-{parameter.Name}' of function '{functionName}' has type " +
+                    $"'{actualType.Name}', but '{parameter.Type.Name}' is required."));
+        }
+    }
+
+    private static List<PowerShellTextRange> ParseArgumentExpressions(string text, int start, int end)
+    {
+        var result = new List<PowerShellTextRange>();
+        var quote = '\0';
+        var depth = 0;
+        var expressionStart = -1;
+        for (var index = start; index <= end; index++)
+        {
+            var atEnd = index == end;
+            var current = atEnd ? ' ' : text[index];
+            if (quote != '\0')
+            {
+                if (current == quote) quote = '\0';
+                else if (current == '`' && quote == '"') index++;
+                continue;
+            }
+
+            if (depth == 0 && char.IsWhiteSpace(current))
+            {
+                if (expressionStart >= 0)
+                {
+                    result.Add(new PowerShellTextRange(expressionStart, index - expressionStart));
+                    expressionStart = -1;
+                }
+                continue;
+            }
+
+            if (expressionStart < 0) expressionStart = index;
+            if (current is '\'' or '"') quote = current;
+            else if (current is '(' or '[' or '{') depth++;
+            else if (current is ')' or ']' or '}') depth--;
+        }
+
+        return result;
+    }
+
+    private static bool IsArgumentCompatible(TypeSymbol expected, TypeSymbol actual)
+    {
+        if (expected == TypeSymbol.Any ||
+            actual == TypeSymbol.Any || actual == TypeSymbol.Error || actual == TypeSymbol.Null)
+        {
+            return true;
+        }
+
+        if (expected == actual || expected.ClrType.IsAssignableFrom(actual.ClrType)) return true;
+        if (expected == TypeSymbol.Hashtable && actual.Properties is not null) return true;
+        if (expected == TypeSymbol.Double && actual == TypeSymbol.Int) return true;
+        return expected.ElementType is not null && actual.ElementType is not null &&
+            IsArgumentCompatible(expected.ElementType, actual.ElementType);
     }
 
     private static void AddFunctionParameterOccurrences(
