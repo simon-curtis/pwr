@@ -101,13 +101,13 @@ internal sealed class BytecodeCompiler
                 CompileExpression(assignment.Expression);
                 if (assignment.OperatorKind != SyntaxKind.EqualsToken)
                 {
-                    Emit(OpCode.Binary, data: MapCompoundOperator(assignment.OperatorKind));
+                    Emit(OpCode.Binary, (int)MapCompoundOperator(assignment.OperatorKind));
                 }
                 EmitStore(assignment.Variable, isExplicitlyTyped: false, assignment.Expression.Type);
                 return;
             case BoundExpressionStatement expression:
                 CompileExpression(expression.Expression);
-                Emit(OpCode.SetResult);
+                Emit(OpCode.SetResult, data: expression.Expression.Type);
                 return;
             case BoundIfStatement conditional:
                 CompileIf(conditional);
@@ -273,8 +273,8 @@ internal sealed class BytecodeCompiler
                 return;
             case BoundUnaryExpression unary when unary.OperatorKind is SyntaxKind.PlusToken or SyntaxKind.MinusToken:
                 CompileExpression(unary.Operand);
-                Emit(OpCode.Unary, data: unary.OperatorKind == SyntaxKind.PlusToken
-                    ? BytecodeUnaryOperator.Identity : BytecodeUnaryOperator.Negate);
+                Emit(OpCode.Unary, (int)(unary.OperatorKind == SyntaxKind.PlusToken
+                    ? BytecodeUnaryOperator.Identity : BytecodeUnaryOperator.Negate));
                 return;
             case BoundUnaryExpression unary when unary.OperatorKind is SyntaxKind.PlusPlusToken or SyntaxKind.MinusMinusToken:
                 CompilePrefixMutation(unary);
@@ -282,7 +282,7 @@ internal sealed class BytecodeCompiler
             case BoundBinaryExpression binary:
                 CompileExpression(binary.Left);
                 CompileExpression(binary.Right);
-                Emit(OpCode.Binary, data: MapBinaryOperator(binary.OperatorKind));
+                Emit(OpCode.Binary, (int)MapBinaryOperator(binary.OperatorKind));
                 return;
             case BoundCallExpression call:
                 CompileCall(call);
@@ -307,8 +307,8 @@ internal sealed class BytecodeCompiler
                 EmitLoad(variable.Variable);
                 Emit(OpCode.Duplicate);
                 Emit(OpCode.PushConstant, data: 1L);
-                Emit(OpCode.Binary, data: postfix.OperatorKind == SyntaxKind.PlusPlusToken
-                    ? BytecodeBinaryOperator.Add : BytecodeBinaryOperator.Subtract);
+                Emit(OpCode.Binary, (int)(postfix.OperatorKind == SyntaxKind.PlusPlusToken
+                    ? BytecodeBinaryOperator.Add : BytecodeBinaryOperator.Subtract));
                 EmitStore(variable.Variable, isExplicitlyTyped: false, variable.Type);
                 return;
             case BoundTypeExpression type:
@@ -416,8 +416,8 @@ internal sealed class BytecodeCompiler
         EnsureLocal(variable.Variable);
         EmitLoad(variable.Variable);
         Emit(OpCode.PushConstant, data: 1L);
-        Emit(OpCode.Binary, data: unary.OperatorKind == SyntaxKind.PlusPlusToken
-            ? BytecodeBinaryOperator.Add : BytecodeBinaryOperator.Subtract);
+        Emit(OpCode.Binary, (int)(unary.OperatorKind == SyntaxKind.PlusPlusToken
+            ? BytecodeBinaryOperator.Add : BytecodeBinaryOperator.Subtract));
         Emit(OpCode.Duplicate);
         EmitStore(variable.Variable, isExplicitlyTyped: false, variable.Type);
     }
@@ -430,7 +430,7 @@ internal sealed class BytecodeCompiler
         CompileExpression(expression);
         if (operatorKind != SyntaxKind.EqualsToken)
         {
-            Emit(OpCode.Binary, data: MapCompoundOperator(operatorKind));
+            Emit(OpCode.Binary, (int)MapCompoundOperator(operatorKind));
         }
         Emit(OpCode.Duplicate);
         EmitStore(variable, isExplicitlyTyped: false, expression.Type);

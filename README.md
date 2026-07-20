@@ -202,6 +202,14 @@ numeric loop (both measurements exclude process startup and compilation):
 dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-runtime --work 10000 --warmup 100 --iterations 1000 --require-faster
 ```
 
+This probe reports the portable numeric bytecode VM and the optional CLR-JIT
+tier separately. `--require-faster` applies to the no-code-generation VM result,
+not the CLR tier. It is a narrow integer-loop microbenchmark, not a claim about
+general command, pipeline, string, or object-heavy workloads. Hosts can pass
+`BytecodeExecutionMode.VirtualMachine` to `CompiledScript.Evaluate()` to force
+portable execution; automatic mode uses CLR code generation only when the
+program and its observable result types are supported exactly.
+
 ## VS Code language server
 
 The extension provides live parser diagnostics for typed `.pwr` files and

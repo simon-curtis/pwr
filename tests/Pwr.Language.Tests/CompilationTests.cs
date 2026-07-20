@@ -221,6 +221,43 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task CompileBytecode_CanForcePortableVirtualMachineExecution()
+    {
+        using var compilation = Compilation.CreateScript("$counter = 40 + 2\n$counter");
+        var compiled = compilation.CompileBytecode();
+
+        var automatic = compiled.Script!.Evaluate();
+        var virtualMachine = compiled.Script.Evaluate(
+            executionMode: BytecodeExecutionMode.VirtualMachine);
+
+        await Assert.That(automatic.Engine).IsEqualTo(ExecutionEngine.TieredJit);
+        await Assert.That(virtualMachine.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(virtualMachine.Value).IsEqualTo(automatic.Value);
+        await Assert.That(virtualMachine.Output).IsEquivalentTo(automatic.Output);
+    }
+
+    [Test]
+    public async Task CompileBytecode_PreservesNonIntegerResultsAcrossExecutionModes()
+    {
+        using var booleanCompilation = Compilation.CreateScript("1 -lt 2");
+        using var noOutputCompilation = Compilation.CreateScript("$counter = 42");
+        var booleanScript = booleanCompilation.CompileBytecode().Script!;
+        var noOutputScript = noOutputCompilation.CompileBytecode().Script!;
+
+        var automaticBoolean = booleanScript.Evaluate();
+        var forcedBoolean = booleanScript.Evaluate(
+            executionMode: BytecodeExecutionMode.VirtualMachine);
+        var noOutput = noOutputScript.Evaluate();
+
+        await Assert.That(automaticBoolean.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That((bool)automaticBoolean.Value!).IsTrue();
+        await Assert.That((bool)forcedBoolean.Value!).IsTrue();
+        await Assert.That(noOutput.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(noOutput.Value).IsNull();
+        await Assert.That(noOutput.Output).IsEmpty();
+    }
+
+    [Test]
     public async Task CompileBytecode_ReportsUnsupportedConstructWithoutSourceError()
     {
         using var compilation = Compilation.CreateScript("try { 42 } finally { $done = $true }");

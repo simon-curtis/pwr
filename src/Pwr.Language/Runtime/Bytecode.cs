@@ -11,6 +11,16 @@ public enum ExecutionEngine
     TreeInterpreter,
 }
 
+/// <summary>Selects how an already-compiled bytecode program is executed.</summary>
+public enum BytecodeExecutionMode
+{
+    /// <summary>Uses the CLR JIT tier when supported and the portable VM otherwise.</summary>
+    Automatic,
+
+    /// <summary>Always executes the lowered instructions with the portable bytecode VM.</summary>
+    VirtualMachine,
+}
+
 internal enum OpCode : byte
 {
     PushConstant,
@@ -76,14 +86,14 @@ internal sealed record MemberCallSite(string Name, int ArgumentCount, bool IsSta
 
 internal sealed class BytecodeFunction(
     string name,
-    IReadOnlyList<Instruction> instructions,
+    Instruction[] instructions,
     IReadOnlyList<string> parameterNames,
     IReadOnlyList<TypeSymbol> parameterTypes,
     int localCount,
     TypeSymbol returnType)
 {
     public string Name { get; } = name;
-    public IReadOnlyList<Instruction> Instructions { get; } = instructions;
+    public Instruction[] Instructions { get; } = instructions;
     public IReadOnlyList<string> ParameterNames { get; } = parameterNames;
     public IReadOnlyList<TypeSymbol> ParameterTypes { get; } = parameterTypes;
     public int LocalCount { get; } = localCount;

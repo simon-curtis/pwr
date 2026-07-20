@@ -7,19 +7,29 @@ public sealed class CompiledScript
 {
     private readonly BytecodeProgram _program;
     private readonly Func<long[], long>? _numericEntryPoint;
+    private readonly NumericInterpreterProgram? _numericInterpreterProgram;
 
     internal CompiledScript(BytecodeProgram program)
     {
         _program = program;
         NumericJitCompiler.TryCompile(program, out _numericEntryPoint);
+        NumericBytecodeInterpreter.TryCompile(program, out _numericInterpreterProgram);
     }
 
     /// <summary>Executes the already-lowered program without parsing, analysis, or binding.</summary>
-    public EvaluationResult Evaluate(EvaluationSession? session = null)
+    public EvaluationResult Evaluate(
+        EvaluationSession? session = null,
+        BytecodeExecutionMode executionMode = BytecodeExecutionMode.Automatic)
     {
+        if (executionMode is not (BytecodeExecutionMode.Automatic or BytecodeExecutionMode.VirtualMachine))
+        {
+            throw new ArgumentOutOfRangeException(nameof(executionMode));
+        }
         session ??= new EvaluationSession();
         var errorStart = session.ErrorCount;
-        if (_numericEntryPoint is not null && !session.CancellationToken.CanBeCanceled)
+        if (executionMode == BytecodeExecutionMode.Automatic &&
+            _numericEntryPoint is not null &&
+            !session.CancellationToken.CanBeCanceled)
         {
             var globals = new long[_program.Globals.Count];
             for (var index = 0; index < globals.Length; index++)
@@ -42,7 +52,7 @@ public sealed class CompiledScript
                 session.GetErrorsSince(errorStart),
                 [value]);
         }
-        var virtualMachine = new VirtualMachine(_program, session);
+        var virtualMachine = new VirtualMachine(_program, session, _numericInterpreterProgram);
         var interpretedValue = virtualMachine.Execute();
         return new EvaluationResult(
             interpretedValue,

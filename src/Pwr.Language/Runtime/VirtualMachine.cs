@@ -10,13 +10,18 @@ internal sealed class VirtualMachine
     private readonly EvaluationSession _session;
     private readonly VmValue[] _globals;
     private readonly List<object?> _successOutput = [];
+    private readonly NumericInterpreterProgram? _numericProgram;
 
     public IReadOnlyList<object?> SuccessOutput => _successOutput;
 
-    public VirtualMachine(BytecodeProgram program, EvaluationSession session)
+    public VirtualMachine(
+        BytecodeProgram program,
+        EvaluationSession session,
+        NumericInterpreterProgram? numericProgram = null)
     {
         _program = program;
         _session = session;
+        _numericProgram = numericProgram;
         _globals = new VmValue[program.Globals.Count];
         for (var index = 0; index < _globals.Length; index++)
         {
@@ -27,6 +32,16 @@ internal sealed class VirtualMachine
     public object? Execute()
     {
         _session.RegisterFunctions(_program);
+        var numericProgram = _numericProgram;
+        if (numericProgram is null)
+        {
+            _ = NumericBytecodeInterpreter.TryCompile(_program, out numericProgram);
+        }
+        if (numericProgram is not null)
+        {
+            return NumericBytecodeInterpreter.Execute(
+                _program, numericProgram, _session, _successOutput);
+        }
         var result = ExecuteFunction(_program.EntryPoint, [], [], isEntryPoint: true);
         FlushGlobals();
         return result.ToObject();
@@ -40,12 +55,14 @@ internal sealed class VirtualMachine
     {
         var locals = new VmValue[function.LocalCount];
         BindArguments(function, locals, arguments, parameterNames);
-        var stack = new VmStack(Math.Max(function.Instructions.Count, 8));
+        var instructions = function.Instructions;
+        var stack = new VmStack(Math.Max(instructions.Length, 8));
         var result = VmValue.Null;
         var instructionPointer = 0;
-        while ((uint)instructionPointer < (uint)function.Instructions.Count)
+        var cancellationToken = _session.CancellationToken;
+        while ((uint)instructionPointer < (uint)instructions.Length)
         {
-            var instruction = function.Instructions[instructionPointer++];
+            var instruction = instructions[instructionPointer++];
             switch (instruction.Code)
             {
                 case OpCode.PushConstant:
@@ -74,12 +91,12 @@ internal sealed class VirtualMachine
                     if (isEntryPoint) AppendSuccessOutput(result.ToObject());
                     break;
                 case OpCode.Unary:
-                    stack.Push(ApplyUnary(stack.Pop(), (BytecodeUnaryOperator)instruction.Data!));
+                    stack.Push(ApplyUnary(stack.Pop(), (BytecodeUnaryOperator)instruction.Operand));
                     break;
                 case OpCode.Binary:
                     var right = stack.Pop();
                     var left = stack.Pop();
-                    stack.Push(ApplyBinary(left, (BytecodeBinaryOperator)instruction.Data!, right));
+                    stack.Push(ApplyBinary(left, (BytecodeBinaryOperator)instruction.Operand, right));
                     break;
                 case OpCode.Convert:
                     stack.Push(VmValue.FromObject(ConvertValue(stack.Pop().ToObject(), (Type)instruction.Data!)));
@@ -124,9 +141,9 @@ internal sealed class VirtualMachine
                     stack.Push(VmValue.FromObject((stack.Pop().ToObject() as IEnumerator)?.Current));
                     break;
                 case OpCode.Jump:
-                    if (instruction.Operand < instructionPointer)
+                    if (instruction.Operand < instructionPointer && cancellationToken.CanBeCanceled)
                     {
-                        _session.CancellationToken.ThrowIfCancellationRequested();
+                        cancellationToken.ThrowIfCancellationRequested();
                     }
                     instructionPointer = instruction.Operand;
                     break;
@@ -507,10 +524,7 @@ internal sealed class VirtualMachine
 
         public VmValue Pop()
         {
-            var index = --_count;
-            var value = _values[index];
-            _values[index] = default;
-            return value;
+            return _values[--_count];
         }
 
         public VmValue Peek() => _values[_count - 1];

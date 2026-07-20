@@ -1,4 +1,5 @@
 using System.Reflection.Emit;
+using Pwr.Language.Semantics;
 
 namespace Pwr.Language.Runtime;
 
@@ -8,7 +9,8 @@ internal static class NumericJitCompiler
     public static bool TryCompile(BytecodeProgram program, out Func<long[], long>? entryPoint)
     {
         if (program.Functions.Count != 0 ||
-            program.Globals.Any(variable => variable.Type.ClrType != typeof(long)))
+            program.Globals.Any(variable => variable.Type.ClrType != typeof(long)) ||
+            !HasOnlyLongResults(program.EntryPoint.Instructions))
         {
             entryPoint = null;
             return false;
@@ -25,10 +27,10 @@ internal static class NumericJitCompiler
             var il = method.GetILGenerator();
             var result = il.DeclareLocal(typeof(long));
             var temporary = il.DeclareLocal(typeof(long));
-            var labels = Enumerable.Range(0, program.EntryPoint.Instructions.Count + 1)
+            var labels = Enumerable.Range(0, program.EntryPoint.Instructions.Length + 1)
                 .Select(_ => il.DefineLabel()).ToArray();
 
-            for (var index = 0; index < program.EntryPoint.Instructions.Count; index++)
+            for (var index = 0; index < program.EntryPoint.Instructions.Length; index++)
             {
                 il.MarkLabel(labels[index]);
                 if (!Emit(il, program.EntryPoint.Instructions[index], labels, result, temporary))
@@ -48,6 +50,25 @@ internal static class NumericJitCompiler
             entryPoint = null;
             return false;
         }
+    }
+
+    private static bool HasOnlyLongResults(Instruction[] instructions)
+    {
+        var hasResult = false;
+        foreach (var instruction in instructions)
+        {
+            if (instruction.Code == OpCode.SetResult)
+            {
+                hasResult = true;
+                if (instruction.Data is not TypeSymbol type || type.ClrType != typeof(long)) return false;
+            }
+            if (instruction.Code == OpCode.Binary &&
+                (BytecodeBinaryOperator)instruction.Operand is BytecodeBinaryOperator.And or BytecodeBinaryOperator.Or)
+            {
+                return false;
+            }
+        }
+        return hasResult;
     }
 
     private static bool Emit(
@@ -89,13 +110,10 @@ internal static class NumericJitCompiler
             case OpCode.SetResult:
                 il.Emit(OpCodes.Stloc, result);
                 return true;
-            case OpCode.Unary when instruction.Data is BytecodeUnaryOperator.Identity:
-                return true;
-            case OpCode.Unary when instruction.Data is BytecodeUnaryOperator.Negate:
-                il.Emit(OpCodes.Neg);
-                return true;
+            case OpCode.Unary:
+                return EmitUnary(il, (BytecodeUnaryOperator)instruction.Operand);
             case OpCode.Binary:
-                return EmitBinary(il, (BytecodeBinaryOperator)instruction.Data!);
+                return EmitBinary(il, (BytecodeBinaryOperator)instruction.Operand);
             case OpCode.Jump:
                 il.Emit(OpCodes.Br, labels[instruction.Operand]);
                 return true;
@@ -109,6 +127,14 @@ internal static class NumericJitCompiler
             default:
                 return false;
         }
+    }
+
+    private static bool EmitUnary(ILGenerator il, BytecodeUnaryOperator operation)
+    {
+        if (operation == BytecodeUnaryOperator.Identity) return true;
+        if (operation != BytecodeUnaryOperator.Negate) return false;
+        il.Emit(OpCodes.Neg);
+        return true;
     }
 
     private static bool EmitBinary(ILGenerator il, BytecodeBinaryOperator operation)

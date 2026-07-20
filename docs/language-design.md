@@ -80,7 +80,11 @@ parser or semantic-model special cases.
 The portable VM uses an unboxed tagged value stack and indexed globals. A
 compile-once numeric tier can translate compatible bytecode to CLR IL; this is
 an execution optimization over the same lowered program, not a second language
-or semantic pipeline.
+or semantic pipeline. Numeric programs also have a compact register-form
+interpreter that executes without runtime code generation. Explicit VM mode
+selects that interpreter when eligible and the general tagged VM otherwise.
+The CLR tier is selected only when it can preserve every observable result
+type; unsupported results fall back to bytecode execution.
 
 `Compilation.GetSemanticModel()` exposes the recoverable, source-oriented
 result of semantic analysis. It records flow-sensitive types, symbols,
