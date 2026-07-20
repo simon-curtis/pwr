@@ -1035,6 +1035,8 @@ internal static class PowerShellFunctionAnalyzer
         var expressionEnd = expressionStart;
         var quote = '\0';
         var parenthesisDepth = 0;
+        var bracketDepth = 0;
+        var braceDepth = 0;
         for (; expressionEnd < scopeEnd; expressionEnd++)
         {
             var current = text[expressionEnd];
@@ -1048,7 +1050,12 @@ internal static class PowerShellFunctionAnalyzer
             if (current is '\'' or '"') quote = current;
             else if (current == '(') parenthesisDepth++;
             else if (current == ')' && parenthesisDepth > 0) parenthesisDepth--;
-            else if (parenthesisDepth == 0 && current is '\r' or '\n' or ';') break;
+            else if (current == '[') bracketDepth++;
+            else if (current == ']' && bracketDepth > 0) bracketDepth--;
+            else if (current == '{') braceDepth++;
+            else if (current == '}' && braceDepth > 0) braceDepth--;
+            else if (parenthesisDepth == 0 && bracketDepth == 0 && braceDepth == 0 &&
+                     current is '\r' or '\n' or ';' or '}') break;
         }
 
         type = InferAssignedExpression(text[expressionStart..expressionEnd].Trim(), variables);
@@ -1230,7 +1237,10 @@ internal static class PowerShellFunctionAnalyzer
             }
             else
             {
-                return null;
+                // The expression is a syntactically valid member chain, but the member is not
+                // known. Returning null would make InferAssignedExpression fall back to the
+                // leading variable and incorrectly give `$value.Unknown` the type of `$value`.
+                return TypeSymbol.Any;
             }
         }
 

@@ -868,6 +868,47 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_AssignmentInsideSingleLineBlock_StopsAtClosingBrace()
+    {
+        const string text = """
+            param([string]$Server)
+            $cfg = Get-Content -Raw appsettings.json | ConvertFrom-Json
+            $cfg.Audits
+            $cfg.DataComparisonDateTime
+            $cfg.FinancialYear
+            $cfg.SubmissionDate
+            $cfg.RestoreScript
+            if (-not $Server) { $Server = $cfg.Server }
+
+            function Invoke-SqlFile {
+                param([string]$Server, [string]$Path, [hashtable]$Audit)
+            }
+
+            function Invoke-Step {
+                param([hashtable]$Step, [string]$Server, [hashtable]$Audit)
+                Invoke-SqlFile -Server $Server -Path $Step.Path -Audit $Audit
+            }
+
+            $plan = [System.Collections.Generic.List[object]]::new()
+            $plan.Add([pscustomobject]@{ Step = @{}; Audit = @{} })
+            foreach ($item in $plan) {
+                Invoke-Step -Step $item.Step -Server $Server -Audit $item.Audit
+            }
+            """;
+        var source = SourceText.From(text);
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///rebuild-and-load.ps1", text);
+        var server = analysis.GetHover(ToLspPosition(
+            source,
+            text.LastIndexOf("$Server", StringComparison.Ordinal) + 2)) ??
+            throw new InvalidOperationException("Server argument hover was not produced.");
+
+        await Assert.That(string.Join("\n", analysis.Diagnostics
+            .Where(diagnostic => diagnostic.Severity == 1)
+            .Select(diagnostic => diagnostic.Message))).IsEmpty();
+        await Assert.That(server.Value).Contains("$Server: string");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_ScriptControlFlow_UsesSharedScopeInference()
     {
         const string text = """
