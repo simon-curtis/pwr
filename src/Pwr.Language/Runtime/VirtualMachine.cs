@@ -155,6 +155,13 @@ internal sealed class VirtualMachine
                     var callArguments = PopArguments(ref stack, callSite.ArgumentCount);
                     stack.Push(InvokeCall(callSite, callArguments, [], hasPipelineInput: false, preserveStream: false));
                     break;
+                case OpCode.TailCall:
+                    var tailCallSite = (CallSite)instruction.Data!;
+                    stack.RebindTailArguments(
+                        function, locals, tailCallSite.ParameterNames, tailCallSite.ArgumentCount);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    instructionPointer = 0;
+                    break;
                 case OpCode.CallStream:
                     var streamSite = (CallSite)instruction.Data!;
                     var streamArguments = PopArguments(ref stack, streamSite.ArgumentCount);
@@ -528,5 +535,26 @@ internal sealed class VirtualMachine
         }
 
         public VmValue Peek() => _values[_count - 1];
+
+        public void RebindTailArguments(
+            BytecodeFunction function,
+            VmValue[] locals,
+            IReadOnlyList<string?> parameterNames,
+            int argumentCount)
+        {
+            Array.Clear(locals);
+            var firstArgument = _count - argumentCount;
+            var nextPositional = 0;
+            for (var index = 0; index < argumentCount; index++)
+            {
+                var suppliedName = index < parameterNames.Count ? parameterNames[index] : null;
+                var slot = suppliedName is null ? nextPositional++ : FindParameter(function, suppliedName);
+                if ((uint)slot < (uint)function.ParameterNames.Count)
+                {
+                    locals[slot] = _values[firstArgument + index];
+                }
+            }
+            _count = firstArgument;
+        }
     }
 }

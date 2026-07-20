@@ -184,6 +184,32 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_DirectSelfTailRecursionReusesTheBytecodeFrame()
+    {
+        const string source = """
+            function Get-Count([int]$remaining, [int]$total) {
+                if ($remaining -le 0) { return $total }
+                $next = $remaining - 1
+                $sum = $total + 1
+                return Get-Count -Total $sum -Remaining $next
+            }
+            Get-Count 100000 0
+            """;
+
+        using var compilation = Compilation.CreateScript(source);
+        var compiled = compilation.CompileBytecode();
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        var result = compiled.Script!.Evaluate();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+
+        await Assert.That(compiled.Succeeded).IsTrue();
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(100000L);
+        await Assert.That(allocated).IsLessThan(1_000_000L);
+    }
+
+    [Test]
     public async Task Evaluate_BytecodeLoopsPatchBreakAndContinueTargets()
     {
         const string source = """

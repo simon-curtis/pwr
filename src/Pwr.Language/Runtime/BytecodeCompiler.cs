@@ -13,16 +13,19 @@ internal sealed class BytecodeCompiler
     private readonly Dictionary<string, int> _globalSlots;
     private readonly List<VariableOperand> _globals;
     private readonly bool _functionMode;
+    private readonly SemanticSymbol? _functionSymbol;
     private int _localCount;
 
     private BytecodeCompiler(
         Dictionary<string, int>? globalSlots = null,
         List<VariableOperand>? globals = null,
-        bool functionMode = false)
+        bool functionMode = false,
+        SemanticSymbol? functionSymbol = null)
     {
         _globalSlots = globalSlots ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         _globals = globals ?? [];
         _functionMode = functionMode;
+        _functionSymbol = functionSymbol;
     }
 
     public static bool TryCompile(BoundProgram program, out BytecodeProgram? bytecode, out string? reason)
@@ -39,7 +42,11 @@ internal sealed class BytecodeCompiler
                     throw Unsupported(declaration, "function parameter default values");
                 }
 
-                var functionCompiler = new BytecodeCompiler(globalSlots, globals, functionMode: true);
+                var functionCompiler = new BytecodeCompiler(
+                    globalSlots,
+                    globals,
+                    functionMode: true,
+                    functionSymbol: declaration.Function);
                 for (var index = 0; index < declaration.Parameters.Count; index++)
                 {
                     functionCompiler._locals.Add(declaration.Parameters[index], index);
@@ -134,6 +141,11 @@ internal sealed class BytecodeCompiler
                 CurrentLoop(continueStatement.Label).ContinueJumps.Add(Emit(OpCode.Jump));
                 return;
             case BoundReturnStatement returnStatement:
+                if (returnStatement.Expression is BoundCallExpression call && IsSelfCall(call))
+                {
+                    CompileCall(call, tailCall: true);
+                    return;
+                }
                 if (returnStatement.Expression is null) Emit(OpCode.PushConstant, data: null);
                 else CompileExpression(returnStatement.Expression);
                 Emit(OpCode.Return);
@@ -339,7 +351,13 @@ internal sealed class BytecodeCompiler
         }
     }
 
-    private void CompileCall(BoundCallExpression call, bool preserveStream = false)
+    private bool IsSelfCall(BoundCallExpression call) =>
+        ReferenceEquals(call.Function, _functionSymbol);
+
+    private void CompileCall(
+        BoundCallExpression call,
+        bool preserveStream = false,
+        bool tailCall = false)
     {
         var arguments = call.ParameterArguments.Count == 0
             ? call.Arguments
@@ -348,7 +366,7 @@ internal sealed class BytecodeCompiler
         var names = call.ParameterArguments.Count == 0
             ? Enumerable.Repeat<string?>(null, arguments.Count).ToArray()
             : call.ParameterArguments.Select(argument => (string?)argument.Parameter.Name).ToArray();
-        Emit(preserveStream ? OpCode.CallStream : OpCode.Call,
+        Emit(tailCall ? OpCode.TailCall : preserveStream ? OpCode.CallStream : OpCode.Call,
             data: new CallSite(call.Name, arguments.Count, names));
     }
 

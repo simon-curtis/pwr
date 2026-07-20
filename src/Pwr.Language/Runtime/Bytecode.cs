@@ -47,6 +47,7 @@ internal enum OpCode : byte
     Jump,
     JumpIfFalse,
     Call,
+    TailCall,
     CallStream,
     PipeCall,
     Return,

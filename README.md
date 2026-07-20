@@ -70,7 +70,12 @@ loops, function calls, returns, casts, indexing, and CLR member calls to compact
 instructions. Function parameters and locals use per-call numeric slots, while
 script globals and compiled functions persist in the evaluation session. This
 allows functions declared in one REPL submission to be called by later
-submissions. Constructs not covered by this initial opcode set, including
+submissions. A direct self-call used as the complete value of `return` lowers
+to a tail-call instruction: its evaluated positional or named arguments replace
+the current local frame and execution jumps to the function entry without CLR
+stack growth or a per-call argument allocation. Calls nested inside another
+expression and mutual recursion remain ordinary calls. Constructs not covered
+by this initial opcode set, including
 `switch` and `try`, temporarily use the tree interpreter. The REPL
 buffers parser-incomplete input and displays a continuation prompt for
 multi-line submissions.
