@@ -39,7 +39,11 @@ public sealed record IncomingMessage(
     int Line,
     int Character,
     int EndLine,
-    int EndCharacter)
+    int EndCharacter,
+    string? NewName,
+    string? Query,
+    bool IncludeDeclaration,
+    string? Data)
 {
     public static IncomingMessage Parse(ReadOnlySpan<byte> utf8)
     {
@@ -60,6 +64,10 @@ public sealed record IncomingMessage(
         var endCharacter = -1;
         var pendingLine = -1;
         var positionCount = 0;
+        string? newName = null;
+        string? query = null;
+        var includeDeclaration = true;
+        string? data = null;
         var sawRoot = false;
 
         while (reader.Read())
@@ -91,6 +99,26 @@ public sealed record IncomingMessage(
             else if (reader.ValueTextEquals("text"u8))
             {
                 text = ReadString(ref reader, "text");
+            }
+            else if (reader.ValueTextEquals("newName"u8))
+            {
+                newName = ReadString(ref reader, "newName");
+            }
+            else if (reader.ValueTextEquals("query"u8))
+            {
+                query = ReadString(ref reader, "query");
+            }
+            else if (reader.ValueTextEquals("data"u8))
+            {
+                data = ReadString(ref reader, "data");
+            }
+            else if (reader.ValueTextEquals("includeDeclaration"u8))
+            {
+                if (!reader.Read() || reader.TokenType is not (JsonTokenType.True or JsonTokenType.False))
+                {
+                    throw new JsonException("'includeDeclaration' must be a Boolean.");
+                }
+                includeDeclaration = reader.GetBoolean();
             }
             else if (reader.ValueTextEquals("version"u8))
             {
@@ -129,7 +157,8 @@ public sealed record IncomingMessage(
             throw new JsonException("JSON-RPC message must be an object with a method.");
         }
 
-        return new IncomingMessage(method, id, uri, text, version, line, character, endLine, endCharacter);
+        return new IncomingMessage(method, id, uri, text, version, line, character, endLine, endCharacter,
+            newName, query, includeDeclaration, data);
     }
 
     private static string ReadString(ref Utf8JsonReader reader, string name)

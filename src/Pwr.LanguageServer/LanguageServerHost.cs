@@ -2,8 +2,12 @@ using System.Text.Json;
 
 namespace Pwr.LanguageServer;
 
+internal sealed record DocumentState(string Text, int Version, DocumentAnalysis Analysis);
+
 public static class LanguageServerHost
 {
+    private static readonly string[] SemanticTokenTypes =
+        ["keyword", "variable", "function", "property", "string", "comment", "number"];
     public static async Task<int> RunAsync(
         Stream input,
         Stream output,
@@ -100,6 +104,45 @@ public static class LanguageServerHost
                         {
                             await InlayHintAsync(connection, documents, message, inlayHintId, cancellationToken).ConfigureAwait(false);
                         }
+                        break;
+                    case "textDocument/references":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.References, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "textDocument/rename":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.Rename, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "textDocument/prepareRename":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.PrepareRename, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "textDocument/documentSymbol":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.DocumentSymbols, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "workspace/symbol":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.WorkspaceSymbols, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "textDocument/signatureHelp":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.SignatureHelp, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "textDocument/semanticTokens/full":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.SemanticTokens, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "textDocument/formatting":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.Formatting, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "textDocument/codeAction":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.CodeActions, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "textDocument/foldingRange":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.FoldingRanges, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "textDocument/prepareCallHierarchy":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.PrepareCallHierarchy, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "callHierarchy/incomingCalls":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.IncomingCalls, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "callHierarchy/outgoingCalls":
+                        await HandleEditorRequestAsync(connection, documents, message, EditorRequest.OutgoingCalls, cancellationToken).ConfigureAwait(false);
                         break;
                     case "shutdown":
                         shutdownRequested = true;
@@ -224,7 +267,7 @@ public static class LanguageServerHost
 
     private static ValueTask HoverAsync(
         LspConnection connection,
-        IReadOnlyDictionary<string, DocumentState> documents,
+        Dictionary<string, DocumentState> documents,
         IncomingMessage message,
         JsonRpcId id,
         CancellationToken cancellationToken)
@@ -238,7 +281,7 @@ public static class LanguageServerHost
 
     private static ValueTask InlayHintAsync(
         LspConnection connection,
-        IReadOnlyDictionary<string, DocumentState> documents,
+        Dictionary<string, DocumentState> documents,
         IncomingMessage message,
         JsonRpcId id,
         CancellationToken cancellationToken)
@@ -263,7 +306,7 @@ public static class LanguageServerHost
 
     private static ValueTask DefinitionAsync(
         LspConnection connection,
-        IReadOnlyDictionary<string, DocumentState> documents,
+        Dictionary<string, DocumentState> documents,
         IncomingMessage message,
         JsonRpcId id,
         CancellationToken cancellationToken)
@@ -277,7 +320,7 @@ public static class LanguageServerHost
 
     private static ValueTask CompletionAsync(
         LspConnection connection,
-        IReadOnlyDictionary<string, DocumentState> documents,
+        Dictionary<string, DocumentState> documents,
         IncomingMessage message,
         JsonRpcId id,
         CancellationToken cancellationToken)
@@ -348,6 +391,64 @@ public static class LanguageServerHost
             writer.WriteEndObject();
         }, cancellationToken);
 
+    private static ValueTask HandleEditorRequestAsync(
+        LspConnection connection,
+        Dictionary<string, DocumentState> documents,
+        IncomingMessage message,
+        EditorRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (message.Id is not { } id) return ValueTask.CompletedTask;
+        var uri = message.Uri ?? string.Empty;
+        documents.TryGetValue(uri, out var state);
+        var position = new LspPosition(message.Line, message.Character);
+        return WriteResultAsync(connection, id, writer =>
+        {
+            switch (request)
+            {
+                case EditorRequest.References:
+                    WriteLocations(writer, state is null ? [] : EditorFeatureProvider.FindReferences(state.Analysis, position, message.IncludeDeclaration), uri);
+                    break;
+                case EditorRequest.Rename:
+                    WriteWorkspaceEdit(writer, uri, state is null ? [] : EditorFeatureProvider.Rename(state.Analysis, position, message.NewName ?? string.Empty));
+                    break;
+                case EditorRequest.PrepareRename:
+                    WritePrepareRename(writer, state is null ? null : EditorFeatureProvider.FindRenameTarget(state.Analysis, position));
+                    break;
+                case EditorRequest.DocumentSymbols:
+                    WriteDocumentSymbols(writer, state is null ? [] : EditorFeatureProvider.GetDocumentSymbols(state.Analysis));
+                    break;
+                case EditorRequest.WorkspaceSymbols:
+                    WriteWorkspaceSymbols(writer, documents, message.Query ?? string.Empty);
+                    break;
+                case EditorRequest.SignatureHelp:
+                    WriteSignatureHelp(writer, state is null ? null : EditorFeatureProvider.GetSignature(state.Analysis, position));
+                    break;
+                case EditorRequest.SemanticTokens:
+                    WriteSemanticTokens(writer, state is null ? [] : EditorFeatureProvider.GetSemanticTokens(state.Text, state.Analysis));
+                    break;
+                case EditorRequest.Formatting:
+                    WriteTextEdits(writer, state is null ? [] : EditorFeatureProvider.Format(state.Text));
+                    break;
+                case EditorRequest.CodeActions:
+                    WriteCodeActions(writer, uri, state);
+                    break;
+                case EditorRequest.FoldingRanges:
+                    WriteFoldingRanges(writer, state is null ? [] : EditorFeatureProvider.GetFoldingRanges(state.Text));
+                    break;
+                case EditorRequest.PrepareCallHierarchy:
+                    WriteCallItems(writer, state is null ? [] : EditorFeatureProvider.PrepareCallHierarchy(state.Analysis, uri, position));
+                    break;
+                case EditorRequest.IncomingCalls:
+                    WriteCalls(writer, EditorFeatureProvider.GetIncomingCalls(documents, message.Data ?? string.Empty), incoming: true);
+                    break;
+                case EditorRequest.OutgoingCalls:
+                    WriteCalls(writer, state is null ? [] : EditorFeatureProvider.GetOutgoingCalls(state.Analysis, state.Text, uri, position), incoming: false);
+                    break;
+            }
+        }, cancellationToken);
+    }
+
     private static ValueTask WriteInitializeResponseAsync(
         LspConnection connection,
         JsonRpcId id,
@@ -360,6 +461,25 @@ public static class LanguageServerHost
             writer.WriteBoolean("hoverProvider", true);
             writer.WriteBoolean("definitionProvider", true);
             writer.WriteBoolean("inlayHintProvider", true);
+            writer.WriteBoolean("referencesProvider", true);
+            writer.WritePropertyName("renameProvider");
+            writer.WriteStartObject();
+            writer.WriteBoolean("prepareProvider", true);
+            writer.WriteEndObject();
+            writer.WriteBoolean("documentSymbolProvider", true);
+            writer.WriteBoolean("workspaceSymbolProvider", true);
+            writer.WritePropertyName("signatureHelpProvider");
+            writer.WriteStartObject(); writer.WritePropertyName("triggerCharacters"); writer.WriteStartArray();
+            writer.WriteStringValue(" "); writer.WriteStringValue("-"); writer.WriteStringValue(","); writer.WriteEndArray(); writer.WriteEndObject();
+            writer.WritePropertyName("semanticTokensProvider"); writer.WriteStartObject();
+            writer.WritePropertyName("legend"); writer.WriteStartObject(); writer.WritePropertyName("tokenTypes"); writer.WriteStartArray();
+            foreach (var tokenType in SemanticTokenTypes) writer.WriteStringValue(tokenType);
+            writer.WriteEndArray(); writer.WritePropertyName("tokenModifiers"); writer.WriteStartArray(); writer.WriteEndArray(); writer.WriteEndObject();
+            writer.WriteBoolean("full", true); writer.WriteEndObject();
+            writer.WriteBoolean("documentFormattingProvider", true);
+            writer.WriteBoolean("codeActionProvider", true);
+            writer.WriteBoolean("foldingRangeProvider", true);
+            writer.WriteBoolean("callHierarchyProvider", true);
             writer.WritePropertyName("completionProvider");
             writer.WriteStartObject();
             writer.WritePropertyName("triggerCharacters");
@@ -481,6 +601,43 @@ public static class LanguageServerHost
         writer.WriteEndObject();
     }
 
+    private static void WriteLocations(Utf8JsonWriter writer, IReadOnlyList<SymbolOccurrence> occurrences, string uri)
+    { writer.WriteStartArray(); foreach (var occurrence in occurrences) WriteLocation(writer, new(uri, occurrence.Range)); writer.WriteEndArray(); }
+
+    private static void WriteTextEdits(Utf8JsonWriter writer, IReadOnlyList<LspTextEdit> edits)
+    { writer.WriteStartArray(); foreach (var edit in edits) { writer.WriteStartObject(); writer.WritePropertyName("range"); WriteRange(writer, edit.Range); writer.WriteString("newText", edit.NewText); writer.WriteEndObject(); } writer.WriteEndArray(); }
+
+    private static void WriteWorkspaceEdit(Utf8JsonWriter writer, string uri, IReadOnlyList<LspTextEdit> edits)
+    { writer.WriteStartObject(); writer.WritePropertyName("changes"); writer.WriteStartObject(); writer.WritePropertyName(uri); WriteTextEdits(writer, edits); writer.WriteEndObject(); writer.WriteEndObject(); }
+
+    private static void WritePrepareRename(Utf8JsonWriter writer, SymbolOccurrence? occurrence)
+    { if (occurrence is null) { writer.WriteNullValue(); return; } writer.WriteStartObject(); writer.WritePropertyName("range"); WriteRange(writer, occurrence.Range); writer.WriteString("placeholder", occurrence.Name); writer.WriteEndObject(); }
+
+    private static void WriteDocumentSymbols(Utf8JsonWriter writer, IReadOnlyList<LspDocumentSymbol> symbols)
+    { writer.WriteStartArray(); foreach (var symbol in symbols) { writer.WriteStartObject(); writer.WriteString("name", symbol.Name); writer.WriteString("detail", symbol.Detail); writer.WriteNumber("kind", symbol.Kind); writer.WritePropertyName("range"); WriteRange(writer, symbol.Range); writer.WritePropertyName("selectionRange"); WriteRange(writer, symbol.SelectionRange); writer.WriteEndObject(); } writer.WriteEndArray(); }
+
+    private static void WriteWorkspaceSymbols(Utf8JsonWriter writer, Dictionary<string, DocumentState> documents, string query)
+    { writer.WriteStartArray(); foreach (var (uri, state) in documents) foreach (var symbol in EditorFeatureProvider.GetDocumentSymbols(state.Analysis).Where(item => item.Name.Contains(query, StringComparison.OrdinalIgnoreCase))) { writer.WriteStartObject(); writer.WriteString("name", symbol.Name); writer.WriteString("containerName", symbol.Detail); writer.WriteNumber("kind", symbol.Kind); writer.WritePropertyName("location"); WriteLocation(writer, new(uri, symbol.SelectionRange)); writer.WriteEndObject(); } writer.WriteEndArray(); }
+
+    private static void WriteSignatureHelp(Utf8JsonWriter writer, LspSignature? signature)
+    { if (signature is null) { writer.WriteNullValue(); return; } writer.WriteStartObject(); writer.WriteNumber("activeSignature", 0); writer.WriteNumber("activeParameter", signature.ActiveParameter); writer.WritePropertyName("signatures"); writer.WriteStartArray(); writer.WriteStartObject(); writer.WriteString("label", signature.Label); writer.WritePropertyName("parameters"); writer.WriteStartArray(); foreach (var parameter in signature.Parameters) { writer.WriteStartObject(); writer.WriteString("label", parameter); writer.WriteEndObject(); } writer.WriteEndArray(); writer.WriteEndObject(); writer.WriteEndArray(); writer.WriteEndObject(); }
+
+    private static void WriteSemanticTokens(Utf8JsonWriter writer, IReadOnlyList<LspSemanticToken> tokens)
+    { writer.WriteStartObject(); writer.WritePropertyName("data"); writer.WriteStartArray(); var line = 0; var character = 0; foreach (var token in tokens) { var deltaLine = token.Line - line; var deltaCharacter = deltaLine == 0 ? token.Character - character : token.Character; writer.WriteNumberValue(deltaLine); writer.WriteNumberValue(deltaCharacter); writer.WriteNumberValue(token.Length); writer.WriteNumberValue(token.TokenType); writer.WriteNumberValue(token.Modifiers); line = token.Line; character = token.Character; } writer.WriteEndArray(); writer.WriteEndObject(); }
+
+    private static void WriteCodeActions(Utf8JsonWriter writer, string uri, DocumentState? state)
+    { writer.WriteStartArray(); if (state is not null) { var edits = EditorFeatureProvider.Format(state.Text); if (edits.Count > 0) { writer.WriteStartObject(); writer.WriteString("title", "Format document"); writer.WriteString("kind", "source.fixAll.pwr"); writer.WritePropertyName("edit"); WriteWorkspaceEdit(writer, uri, edits); writer.WriteEndObject(); } } writer.WriteEndArray(); }
+
+    private static void WriteFoldingRanges(Utf8JsonWriter writer, IReadOnlyList<LspFoldingRange> ranges)
+    { writer.WriteStartArray(); foreach (var range in ranges) { writer.WriteStartObject(); writer.WriteNumber("startLine", range.StartLine); writer.WriteNumber("startCharacter", range.StartCharacter); writer.WriteNumber("endLine", range.EndLine); writer.WriteNumber("endCharacter", range.EndCharacter); if (range.Kind is not null) writer.WriteString("kind", range.Kind); writer.WriteEndObject(); } writer.WriteEndArray(); }
+
+    private static void WriteCallItems(Utf8JsonWriter writer, IReadOnlyList<LspCallHierarchyItem> items)
+    { writer.WriteStartArray(); foreach (var item in items) WriteCallItem(writer, item); writer.WriteEndArray(); }
+    private static void WriteCallItem(Utf8JsonWriter writer, LspCallHierarchyItem item)
+    { writer.WriteStartObject(); writer.WriteString("name", item.Name); writer.WriteString("detail", item.Detail); writer.WriteNumber("kind", item.Kind); writer.WriteString("uri", item.Uri); writer.WritePropertyName("range"); WriteRange(writer, item.Range); writer.WritePropertyName("selectionRange"); WriteRange(writer, item.SelectionRange); writer.WriteString("data", item.Name); writer.WriteEndObject(); }
+    private static void WriteCalls(Utf8JsonWriter writer, IReadOnlyList<LspCallHierarchyCall> calls, bool incoming)
+    { writer.WriteStartArray(); foreach (var call in calls) { writer.WriteStartObject(); writer.WritePropertyName(incoming ? "from" : "to"); WriteCallItem(writer, call.Item); writer.WritePropertyName("fromRanges"); writer.WriteStartArray(); foreach (var range in call.FromRanges) WriteRange(writer, range); writer.WriteEndArray(); writer.WriteEndObject(); } writer.WriteEndArray(); }
+
     private static void WriteRange(Utf8JsonWriter writer, LspRange range)
     {
         writer.WriteStartObject();
@@ -525,5 +682,5 @@ public static class LanguageServerHost
         return line != 0 ? line : left.Character.CompareTo(right.Character);
     }
 
-    private sealed record DocumentState(string Text, int Version, DocumentAnalysis Analysis);
+    private enum EditorRequest { References, Rename, PrepareRename, DocumentSymbols, WorkspaceSymbols, SignatureHelp, SemanticTokens, Formatting, CodeActions, FoldingRanges, PrepareCallHierarchy, IncomingCalls, OutgoingCalls }
 }

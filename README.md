@@ -178,6 +178,11 @@ Foreach loop variables inherit known collection element types and show an
 inline hint after the declaration, such as `$raw : string` for `[string[]]$Lines`.
 Go to Definition navigates user-defined function calls, named arguments,
 parameters, foreach variables, and function-local reads within the document.
+Find References and Rename use the same compiler-owned symbol occurrences, so
+declarations, reads, writes, and named arguments are updated together without
+renaming unrelated text. Document Symbols lists declared functions, parameters,
+and variables; Workspace Symbols searches those declarations across documents
+currently open in the language server.
 Auto-complete suggests in-scope variables, PowerShell automatic variables,
 user-defined functions, built-in commands and aliases, and language keywords.
 Variable completion is triggered explicitly after `$`; command-name completion
@@ -231,6 +236,14 @@ Imported member hover loads matching XML documentation lazily from adjacent
 files, the NuGet package cache, or installed .NET reference packs. Documentation
 is cached per assembly, keeping XML parsing out of document analysis and making
 subsequent hover lookups memory-only.
+
+Signature Help reports user-defined and built-in command syntax and tracks the
+active named parameter. Semantic Tokens classify keywords, variables,
+functions, properties, strings, comments, and numbers. Folding Ranges follow
+multi-line script blocks. Document Formatting conservatively normalizes line
+endings, removes trailing whitespace, and adds a final newline; the same edit
+is available as a `source.fixAll.pwr` Code Action. Call Hierarchy prepares
+user-defined functions and reports calls across currently open documents.
 
 Built-in command hover uses a generated baseline catalog containing cmdlets,
 functions, and aliases from PowerShell's shipped modules. The catalog records

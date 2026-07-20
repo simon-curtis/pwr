@@ -9,6 +9,11 @@ Hover shows the inferred type at each variable occurrence. Inlay hints show the
 type inferred by each assignment, and reassignment updates the type only from
 that point forward.
 
+Navigation and editing support includes definitions, references, rename,
+document and open-document workspace symbols, signature help, semantic tokens,
+formatting and format code actions, folding ranges, and incoming/outgoing call
+hierarchy for user-defined functions.
+
 Built-in cmdlets, functions, and aliases provide hover information at command
 positions, including pipeline stages. Hover shows their module, output type,
 syntax or alias target, and available synopsis.

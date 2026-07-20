@@ -272,6 +272,89 @@ public sealed class LanguageServerHostTests
         }
     }
 
+    [Test]
+    public async Task Run_SupportsCommonEditorFeatures()
+    {
+        const string uri = "file:///editor.ps1";
+        const string text = "function Get-Value { param([string]$Name)\n  $Name  \n}\n$value = Get-Value -Name 'PWR'\n$value\nfunction Invoke-Value { Get-Value -Name 'test' }";
+        var input = new MemoryStream();
+        WriteMessage(input, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+        WriteMessage(input, JsonSerializer.Serialize(new { jsonrpc = "2.0", method = "textDocument/didOpen", @params = new { textDocument = new { uri, version = 1, text } } }));
+        WriteMessage(input, """{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///editor.ps1"},"position":{"line":4,"character":2},"context":{"includeDeclaration":true}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///editor.ps1"},"position":{"line":4,"character":2},"newName":"result"}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///editor.ps1"}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":5,"method":"workspace/symbol","params":{"query":"Value"}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":6,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///editor.ps1"},"position":{"line":3,"character":28}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":7,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///editor.ps1"}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":8,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///editor.ps1"},"options":{"tabSize":4,"insertSpaces":true}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":9,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///editor.ps1"},"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":8}},"context":{"diagnostics":[]}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":10,"method":"textDocument/foldingRange","params":{"textDocument":{"uri":"file:///editor.ps1"}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":11,"method":"textDocument/prepareCallHierarchy","params":{"textDocument":{"uri":"file:///editor.ps1"},"position":{"line":0,"character":11}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":12,"method":"callHierarchy/incomingCalls","params":{"item":{"name":"Get-Value","kind":12,"uri":"file:///editor.ps1","range":{"start":{"line":0,"character":9},"end":{"line":0,"character":18}},"selectionRange":{"start":{"line":0,"character":9},"end":{"line":0,"character":18}},"data":"Get-Value"}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":13,"method":"callHierarchy/outgoingCalls","params":{"item":{"name":"Get-Value","kind":12,"uri":"file:///editor.ps1","range":{"start":{"line":0,"character":9},"end":{"line":0,"character":18}},"selectionRange":{"start":{"line":0,"character":9},"end":{"line":0,"character":18}},"data":"Get-Value"}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":14,"method":"shutdown"}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"exit"}""");
+        input.Position = 0;
+        var output = new MemoryStream();
+
+        var exitCode = await LanguageServerHost.RunAsync(input, output, TextWriter.Null, CancellationToken.None);
+
+        await Assert.That(exitCode).IsEqualTo(0);
+        var messages = ReadMessages(output);
+        var responses = messages.Where(message => message.RootElement.TryGetProperty("id", out _))
+            .ToDictionary(message => message.RootElement.GetProperty("id").GetInt32());
+        var capabilities = responses[1].RootElement.GetProperty("result").GetProperty("capabilities");
+        foreach (var capability in new[] { "referencesProvider", "renameProvider", "documentSymbolProvider", "workspaceSymbolProvider", "semanticTokensProvider", "documentFormattingProvider", "codeActionProvider", "foldingRangeProvider", "callHierarchyProvider" })
+            await Assert.That(capabilities.TryGetProperty(capability, out _)).IsTrue();
+        await Assert.That(responses[2].RootElement.GetProperty("result").GetArrayLength()).IsGreaterThanOrEqualTo(2);
+        await Assert.That(responses[3].RootElement.GetProperty("result").GetProperty("changes").GetProperty(uri).GetArrayLength()).IsGreaterThanOrEqualTo(2);
+        await Assert.That(responses[4].RootElement.GetProperty("result").GetArrayLength()).IsGreaterThan(0);
+        await Assert.That(responses[5].RootElement.GetProperty("result").GetArrayLength()).IsGreaterThan(0);
+        await Assert.That(responses[6].RootElement.GetProperty("result").ValueKind).IsEqualTo(JsonValueKind.Object);
+        await Assert.That(responses[7].RootElement.GetProperty("result").GetProperty("data").GetArrayLength()).IsGreaterThan(0);
+        await Assert.That(responses[8].RootElement.GetProperty("result").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(responses[9].RootElement.GetProperty("result").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(responses[10].RootElement.GetProperty("result").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(responses[11].RootElement.GetProperty("result").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(responses[12].RootElement.GetProperty("result").GetArrayLength()).IsGreaterThan(0);
+        await Assert.That(responses[13].RootElement.GetProperty("result").ValueKind).IsEqualTo(JsonValueKind.Array);
+        foreach (var message in messages) message.Dispose();
+    }
+
+    [Test]
+    public async Task Run_PrepareRenameUsesCompleteDashedFunctionName()
+    {
+        const string uri = "file:///rename.ps1";
+        const string text = "function Update-BlockState-Line { }\nUpdate-BlockState-Line $line";
+        var input = new MemoryStream();
+        WriteMessage(input, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+        WriteMessage(input, JsonSerializer.Serialize(new { jsonrpc = "2.0", method = "textDocument/didOpen", @params = new { textDocument = new { uri, version = 1, text } } }));
+        WriteMessage(input, """{"jsonrpc":"2.0","id":2,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///rename.ps1"},"position":{"line":1,"character":3}}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///rename.ps1"},"position":{"line":1,"character":3},"newName":"Set-BlockState-Line"}}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","id":4,"method":"shutdown"}""");
+        WriteMessage(input, """{"jsonrpc":"2.0","method":"exit"}""");
+        input.Position = 0;
+        var output = new MemoryStream();
+
+        var exitCode = await LanguageServerHost.RunAsync(input, output, TextWriter.Null, CancellationToken.None);
+
+        await Assert.That(exitCode).IsEqualTo(0);
+        var messages = ReadMessages(output);
+        var responses = messages.Where(message => message.RootElement.TryGetProperty("id", out _))
+            .ToDictionary(message => message.RootElement.GetProperty("id").GetInt32());
+        var capabilities = responses[1].RootElement.GetProperty("result").GetProperty("capabilities");
+        await Assert.That(capabilities.GetProperty("renameProvider").GetProperty("prepareProvider").GetBoolean()).IsTrue();
+        var prepared = responses[2].RootElement.GetProperty("result");
+        await Assert.That(prepared.GetProperty("placeholder").GetString()).IsEqualTo("Update-BlockState-Line");
+        var preparedRange = prepared.GetProperty("range");
+        await Assert.That(preparedRange.GetProperty("start").GetProperty("character").GetInt32()).IsEqualTo(0);
+        await Assert.That(preparedRange.GetProperty("end").GetProperty("character").GetInt32()).IsEqualTo(22);
+        var edits = responses[3].RootElement.GetProperty("result").GetProperty("changes").GetProperty(uri);
+        await Assert.That(edits.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(edits[0].GetProperty("newText").GetString()).IsEqualTo("Set-BlockState-Line");
+        foreach (var message in messages) message.Dispose();
+    }
+
     private static void WriteMessage(Stream stream, string json)
     {
         var body = Encoding.UTF8.GetBytes(json);
