@@ -38,24 +38,80 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
             GetSymbol(forEach.Variable, SemanticSymbolKind.Variable),
             BindExpression(forEach.Collection),
             BindBlock(forEach.Body)),
-        BreakStatementSyntax => new BoundBreakStatement(),
-        ContinueStatementSyntax => new BoundContinueStatement(),
-        ParamBlockSyntax => new BoundBlockStatement([]),
-        GenericStatementSyntax or CompoundStatementSyntax => new BoundErrorStatement(),
-        _ => new BoundErrorStatement(),
+        ForStatementSyntax forStatement => new BoundForStatement(
+            BindOptionalExpression(forStatement.Initializer),
+            BindOptionalExpression(forStatement.Condition),
+            BindOptionalExpression(forStatement.Iterator),
+            BindBlock(forStatement.Body)),
+        DoStatementSyntax doStatement => new BoundDoStatement(
+            BindBlock(doStatement.Body), BindExpression(doStatement.Condition), doStatement.IsUntil),
+        SwitchStatementSyntax switchStatement => BindSwitch(switchStatement),
+        TryStatementSyntax tryStatement => BindTry(tryStatement),
+        ThrowStatementSyntax throwStatement => new BoundThrowStatement(
+            BindOptionalExpression(throwStatement.Expression)),
+        ExitStatementSyntax exitStatement => new BoundExitStatement(
+            BindOptionalExpression(exitStatement.Expression)),
+        AttributeStatementSyntax attribute => new BoundAttributeStatement(
+            attribute.Attribute.Name.Text,
+            attribute.Attribute.Arguments.Select(BindExpression).ToArray()),
+        LabeledStatementSyntax labeled => new BoundLabeledStatement(
+            labeled.Label.Text, BindStatement(labeled.Statement)),
+        BreakStatementSyntax breakStatement => new BoundBreakStatement(breakStatement.Label?.Text),
+        ContinueStatementSyntax continueStatement => new BoundContinueStatement(continueStatement.Label?.Text),
+        ParamBlockSyntax parameterBlock => BindParameterBlock(parameterBlock),
+        GenericStatementSyntax or CompoundStatementSyntax => BindUnsupportedStatement(syntax),
+        _ => BindUnsupportedStatement(syntax),
     };
 
     private BoundFunctionDeclaration BindFunction(FunctionDeclarationSyntax syntax)
     {
         var function = GetSymbol(syntax, syntax.Name, SemanticSymbolKind.Function);
-        var parameters = syntax.Parameters
+        var parameterSyntax = syntax.Parameters.Count != 0
+            ? syntax.Parameters
+            : syntax.Body.Statements.OfType<ParamBlockSyntax>().FirstOrDefault()?.Parameters ?? [];
+        var parameters = parameterSyntax
             .Select(parameter => GetSymbol(parameter, parameter.Variable, SemanticSymbolKind.Parameter))
             .ToArray();
-        return new BoundFunctionDeclaration(function, parameters, BindBlock(syntax.Body));
+        var metadata = parameterSyntax.Select((parameter, index) =>
+            BindParameterMetadata(parameter, parameters[index])).ToArray();
+        return new BoundFunctionDeclaration(function, parameters, BindBlock(syntax.Body), metadata);
     }
+
+    private BoundParameterBlockStatement BindParameterBlock(ParamBlockSyntax syntax)
+    {
+        var parameters = syntax.Parameters.Select(parameter =>
+            GetSymbol(parameter, parameter.Variable, SemanticSymbolKind.Parameter)).ToArray();
+        return new BoundParameterBlockStatement(parameters, syntax.Parameters.Select((parameter, index) =>
+            BindParameterMetadata(parameter, parameters[index])).ToArray());
+    }
+
+    private BoundParameterMetadata BindParameterMetadata(ParameterSyntax syntax, SemanticSymbol symbol) => new(
+        symbol,
+        syntax.TypeConstraint is null ? null : GetType(syntax.TypeConstraint),
+        syntax.Attributes.Select(attribute => new BoundAttributeData(
+            attribute.Name.Text, attribute.Arguments.Select(BindExpression).ToArray())).ToArray());
 
     private BoundBlockStatement BindBlock(BlockStatementSyntax syntax) =>
         new(syntax.Statements.Select(BindStatement).ToArray());
+
+    private BoundSwitchStatement BindSwitch(SwitchStatementSyntax syntax)
+    {
+        var clauses = syntax.Clauses.Where(clause => clause.Label is not null)
+            .Select(clause => new BoundSwitchClause(BindExpression(clause.Label!), BindBlock(clause.Body)))
+            .ToArray();
+        var defaultBody = syntax.Clauses.FirstOrDefault(clause => clause.DefaultKeyword is not null)?.Body;
+        return new BoundSwitchStatement(
+            BindExpression(syntax.Condition), syntax.Parameters.Select(parameter => parameter.Text).ToArray(),
+            clauses, defaultBody is null ? null : BindBlock(defaultBody));
+    }
+
+    private BoundTryStatement BindTry(TryStatementSyntax syntax) => new(
+        BindBlock(syntax.Body),
+        syntax.Catches.Select(catchClause => new BoundCatchClause(
+            catchClause.Types.Select(type =>
+                TypeSymbol.Lookup(type.Name.Text) ?? GetType(type.Name)).ToArray(),
+            BindBlock(catchClause.Body))).ToArray(),
+        syntax.FinallyClause is null ? null : BindBlock(syntax.FinallyClause.Body));
 
     private BoundExpression BindExpression(ExpressionSyntax syntax) => syntax switch
     {
@@ -68,6 +124,8 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
             unary.OperatorToken.Kind, BindExpression(unary.Operand), GetType(syntax)),
         BinaryExpressionSyntax binary => new BoundBinaryExpression(
             BindExpression(binary.Left), binary.OperatorToken.Kind, BindExpression(binary.Right), GetType(syntax)),
+        CommaExpressionSyntax comma => new BoundArrayExpression(
+            comma.Elements.Select(BindExpression).ToArray(), GetType(comma)),
         CommandExpressionSyntax command => BindCall(command),
         MemberAccessExpressionSyntax member => new BoundMemberAccessExpression(
             BindExpression(member.Expression),
@@ -79,8 +137,62 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
         HashtableExpressionSyntax hashtable => new BoundHashtableExpression(
             hashtable.Entries.Select(entry => new BoundHashtableEntry(entry.Key.Text, BindExpression(entry.Value))).ToArray(),
             GetType(hashtable)),
-        _ => new BoundErrorExpression(),
+        AssignmentExpressionSyntax assignment => new BoundAssignmentExpression(
+            BindAssignmentTarget(assignment.Target), assignment.OperatorToken.Kind,
+            BindExpression(assignment.Expression), GetType(assignment)),
+        PostfixUnaryExpressionSyntax postfix => new BoundPostfixUnaryExpression(
+            BindExpression(postfix.Operand), postfix.OperatorToken.Kind, GetType(postfix)),
+        PipelineExpressionSyntax pipeline => new BoundPipelineExpression(
+            pipeline.Elements.Select(BindExpression).ToArray(), GetType(pipeline)),
+        ScriptBlockExpressionSyntax scriptBlock => new BoundScriptBlockExpression(
+            BindBlock(scriptBlock.Block), GetType(scriptBlock)),
+        TypeExpressionSyntax type => new BoundTypeExpression(type.Name.Text, GetType(type)),
+        CastExpressionSyntax cast => new BoundCastExpression(BindExpression(cast.Expression), GetType(cast)),
+        IndexExpressionSyntax index => new BoundIndexExpression(
+            BindExpression(index.Expression), BindExpression(index.Index), GetType(index)),
+        InvocationExpressionSyntax invocation => new BoundInvocationExpression(
+            BindExpression(invocation.Expression),
+            invocation.Arguments.Select(BindExpression).ToArray(), GetType(invocation)),
+        StaticMemberAccessExpressionSyntax member => new BoundStaticMemberAccessExpression(
+            BindExpression(member.Expression),
+            semanticModel.GetSymbolInfo(member).Symbol ?? semanticModel.GetSymbolInfo(member.Member).Symbol,
+            member.Member.Text, GetType(member)),
+        InvocationOperatorExpressionSyntax invocationOperator => new BoundInvocationOperatorExpression(
+            invocationOperator.OperatorToken.Kind, BindCommandArgument(invocationOperator.Command),
+            invocationOperator.Arguments.Select(BindCommandArgument).ToArray(), GetType(invocationOperator)),
+        _ => BindUnsupportedExpression(syntax),
     };
+
+    private BoundExpression? BindOptionalExpression(ExpressionSyntax? syntax) =>
+        syntax is null ? null : BindExpression(syntax);
+
+    private BoundExpression BindAssignmentTarget(ExpressionSyntax syntax) => syntax switch
+    {
+        NameExpressionSyntax name => new BoundLiteralExpression(name.Identifier.Text, TypeSymbol.String),
+        CommandExpressionSyntax { Arguments.Count: 0 } command =>
+            new BoundLiteralExpression(command.Command.Text, TypeSymbol.String),
+        _ => BindExpression(syntax),
+    };
+
+    private BoundExpression BindCommandArgument(ExpressionSyntax syntax) => syntax switch
+    {
+        NameExpressionSyntax name => new BoundLiteralExpression(name.Identifier.Text, TypeSymbol.String),
+        _ => BindExpression(syntax),
+    };
+
+    private BoundErrorStatement BindUnsupportedStatement(StatementSyntax syntax)
+    {
+        _diagnostics.Report(syntax.Span,
+            $"Recovered syntax '{syntax.Kind}' has no executable representation.");
+        return new BoundErrorStatement();
+    }
+
+    private BoundErrorExpression BindUnsupportedExpression(ExpressionSyntax syntax)
+    {
+        _diagnostics.Report(syntax.Span,
+            $"Recovered syntax '{syntax.Kind}' has no executable representation.");
+        return new BoundErrorExpression();
+    }
 
     private BoundExpression BindVariable(VariableExpressionSyntax syntax)
     {
@@ -94,7 +206,7 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
         return symbol is null ? new BoundErrorExpression() : new BoundVariableExpression(symbol, GetType(syntax));
     }
 
-    private BoundExpression BindName(NameExpressionSyntax syntax)
+    private BoundCallExpression BindName(NameExpressionSyntax syntax)
     {
         var symbol = semanticModel.GetSymbolInfo(syntax).Symbol ?? semanticModel.GetSymbolInfo(syntax.Identifier).Symbol;
         if (symbol is not null)
@@ -103,26 +215,69 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
         }
 
         _diagnostics.Report(syntax.Identifier.Span,
-            $"Command and bare-name binding is not implemented yet ('{syntax.Identifier.Text}').");
-        return new BoundErrorExpression();
+            $"Command '{syntax.Identifier.Text}' could not be resolved.");
+        return new BoundCallExpression(null, syntax.Identifier.Text, [], GetType(syntax));
     }
 
-    private BoundExpression BindCall(CommandExpressionSyntax syntax)
+    private BoundCallExpression BindCall(CommandExpressionSyntax syntax)
     {
         var symbol = semanticModel.GetSymbolInfo(syntax).Symbol ?? semanticModel.GetSymbolInfo(syntax.Command).Symbol;
-        var arguments = syntax.Arguments.Select(BindExpression).ToArray();
+        var arguments = syntax.Arguments.Select(BindCommandArgument).ToArray();
         if (symbol is null)
         {
             _diagnostics.Report(syntax.Command.Span,
-                $"Command execution is not implemented yet ('{syntax.Command.Text}').");
-            return new BoundErrorExpression();
+                $"Command '{syntax.Command.Text}' could not be resolved.");
         }
-
         return new BoundCallExpression(
             symbol,
             syntax.Command.Text,
             arguments,
-            GetType(syntax));
+            GetType(syntax),
+            BindParameterArguments(syntax, symbol));
+    }
+
+    private List<BoundCallArgument> BindParameterArguments(
+        CommandExpressionSyntax syntax,
+        SemanticSymbol? function)
+    {
+        if (function is null || function.Kind != SemanticSymbolKind.Function || function.Parameters.Count == 0)
+        {
+            return [];
+        }
+
+        var result = new List<BoundCallArgument>();
+        var bound = new HashSet<SemanticSymbol>(ReferenceEqualityComparer.Instance);
+        var positionalIndex = 0;
+        for (var index = 0; index < syntax.Arguments.Count; index++)
+        {
+            var argument = syntax.Arguments[index];
+            if (argument is NameExpressionSyntax name && name.Identifier.Kind == SyntaxKind.ParameterToken &&
+                (semanticModel.GetSymbolInfo(name).Symbol ??
+                 semanticModel.GetSymbolInfo(name.Identifier).Symbol) is { } parameter)
+            {
+                bound.Add(parameter);
+                if (parameter.Type == TypeSymbol.Switch)
+                {
+                    result.Add(new BoundCallArgument(
+                        parameter, new BoundLiteralExpression(true, TypeSymbol.Bool)));
+                }
+                else if (++index < syntax.Arguments.Count)
+                {
+                    result.Add(new BoundCallArgument(parameter, BindCommandArgument(syntax.Arguments[index])));
+                }
+                continue;
+            }
+
+            while (positionalIndex < function.Parameters.Count && bound.Contains(function.Parameters[positionalIndex]))
+            {
+                positionalIndex++;
+            }
+            if (positionalIndex >= function.Parameters.Count) continue;
+            var positional = function.Parameters[positionalIndex++];
+            bound.Add(positional);
+            result.Add(new BoundCallArgument(positional, BindCommandArgument(argument)));
+        }
+        return result;
     }
 
     private TypeSymbol GetType(SyntaxNode syntax) => semanticModel.GetTypeInfo(syntax).Type;

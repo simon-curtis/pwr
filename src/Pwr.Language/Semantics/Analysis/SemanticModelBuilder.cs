@@ -162,10 +162,27 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
     {
         foreach (var child in statement.Body.Statements) BindStatement(child);
         foreach (var clause in statement.Catches)
+        {
+            foreach (var constraint in clause.Types)
+            {
+                var type = ResolveTypeConstraint(constraint);
+                _types[constraint] = type;
+                _types[constraint.Name] = type;
+            }
             foreach (var child in clause.Body.Statements) BindStatement(child);
+        }
         if (statement.FinallyClause is not null)
             foreach (var child in statement.FinallyClause.Body.Statements) BindStatement(child);
         _types[statement] = TypeSymbol.Void;
+    }
+
+    private TypeSymbol ResolveTypeConstraint(TypeConstraintSyntax constraint)
+    {
+        var name = constraint.Name.Text;
+        var type = TypeSymbol.Lookup(name);
+        if (type is not null || resolver is not null && resolver.TryResolveType(name, out type)) return type;
+        _diagnostics.Report(constraint.Name.Span, $"Unknown type '{name}'.");
+        return TypeSymbol.Error;
     }
 
     private void BindWhile(WhileStatementSyntax statement)

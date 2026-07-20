@@ -47,17 +47,21 @@ public sealed class BoundBinaryExpression(
     public BoundExpression Right { get; } = right;
 }
 
+public sealed record BoundCallArgument(SemanticSymbol Parameter, BoundExpression Value);
+
 public sealed class BoundCallExpression(
     SemanticSymbol? function,
     string name,
     IReadOnlyList<BoundExpression> arguments,
-    TypeSymbol type) : BoundExpression
+    TypeSymbol type,
+    IReadOnlyList<BoundCallArgument>? parameterArguments = null) : BoundExpression
 {
     public override BoundKind Kind => BoundKind.CallExpression;
     public override TypeSymbol Type { get; } = type;
     public SemanticSymbol? Function { get; } = function;
     public string Name { get; } = name;
     public IReadOnlyList<BoundExpression> Arguments { get; } = arguments;
+    public IReadOnlyList<BoundCallArgument> ParameterArguments { get; } = parameterArguments ?? [];
 }
 
 public sealed class BoundMemberAccessExpression(
@@ -89,4 +93,90 @@ public sealed class BoundHashtableExpression(
     public override BoundKind Kind => BoundKind.HashtableExpression;
     public override TypeSymbol Type { get; } = type;
     public IReadOnlyList<BoundHashtableEntry> Entries { get; } = entries;
+}
+
+public sealed class BoundAssignmentExpression(
+    BoundExpression target, SyntaxKind operatorKind, BoundExpression expression, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.AssignmentExpression;
+    public override TypeSymbol Type { get; } = type;
+    public BoundExpression Target { get; } = target;
+    public SyntaxKind OperatorKind { get; } = operatorKind;
+    public BoundExpression Expression { get; } = expression;
+}
+
+public sealed class BoundPostfixUnaryExpression(
+    BoundExpression operand, SyntaxKind operatorKind, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.PostfixUnaryExpression;
+    public override TypeSymbol Type { get; } = type;
+    public BoundExpression Operand { get; } = operand;
+    public SyntaxKind OperatorKind { get; } = operatorKind;
+}
+
+public sealed class BoundPipelineExpression(IReadOnlyList<BoundExpression> elements, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.PipelineExpression;
+    public override TypeSymbol Type { get; } = type;
+    public IReadOnlyList<BoundExpression> Elements { get; } = elements;
+}
+
+public sealed class BoundScriptBlockExpression(BoundBlockStatement body, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.ScriptBlockExpression;
+    public override TypeSymbol Type { get; } = type;
+    public BoundBlockStatement Body { get; } = body;
+}
+
+public sealed class BoundTypeExpression(string name, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.TypeExpression;
+    public override TypeSymbol Type { get; } = type;
+    public string Name { get; } = name;
+}
+
+public sealed class BoundCastExpression(BoundExpression expression, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.CastExpression;
+    public override TypeSymbol Type { get; } = type;
+    public BoundExpression Expression { get; } = expression;
+}
+
+public sealed class BoundIndexExpression(
+    BoundExpression receiver, BoundExpression index, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.IndexExpression;
+    public override TypeSymbol Type { get; } = type;
+    public BoundExpression Receiver { get; } = receiver;
+    public BoundExpression Index { get; } = index;
+}
+
+public sealed class BoundInvocationExpression(
+    BoundExpression target, IReadOnlyList<BoundExpression> arguments, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.InvocationExpression;
+    public override TypeSymbol Type { get; } = type;
+    public BoundExpression Target { get; } = target;
+    public IReadOnlyList<BoundExpression> Arguments { get; } = arguments;
+}
+
+public sealed class BoundStaticMemberAccessExpression(
+    BoundExpression receiver, SemanticSymbol? member, string name, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.StaticMemberAccessExpression;
+    public override TypeSymbol Type { get; } = type;
+    public BoundExpression Receiver { get; } = receiver;
+    public SemanticSymbol? Member { get; } = member;
+    public string Name { get; } = name;
+}
+
+public sealed class BoundInvocationOperatorExpression(
+    SyntaxKind operatorKind, BoundExpression command,
+    IReadOnlyList<BoundExpression> arguments, TypeSymbol type) : BoundExpression
+{
+    public override BoundKind Kind => BoundKind.InvocationOperatorExpression;
+    public override TypeSymbol Type { get; } = type;
+    public SyntaxKind OperatorKind { get; } = operatorKind;
+    public BoundExpression Command { get; } = command;
+    public IReadOnlyList<BoundExpression> Arguments { get; } = arguments;
 }

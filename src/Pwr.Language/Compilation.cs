@@ -79,8 +79,8 @@ public sealed class Compilation : IDisposable
     }
 
     /// <summary>
-    /// Returns syntax, language-mode, and binding diagnostics without executing
-    /// the script.
+    /// Returns syntax, language-mode, and semantic diagnostics without executing
+    /// the script. Binding diagnostics are available on <see cref="GetBoundProgram"/>.
     /// </summary>
     public IReadOnlyList<Diagnostic> GetDiagnostics(ISemanticResolver? resolver = null)
         => GetDiagnostics(GetSemanticModel(resolver));

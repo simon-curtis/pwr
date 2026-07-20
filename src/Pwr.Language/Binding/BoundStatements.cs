@@ -62,14 +62,103 @@ public sealed class BoundForEachStatement(
     public BoundBlockStatement Body { get; } = body;
 }
 
-public sealed class BoundBreakStatement : BoundStatement
+public sealed class BoundForStatement(
+    BoundExpression? initializer, BoundExpression? condition,
+    BoundExpression? iterator, BoundBlockStatement body) : BoundStatement
 {
-    public override BoundKind Kind => BoundKind.BreakStatement;
+    public override BoundKind Kind => BoundKind.ForStatement;
+    public BoundExpression? Initializer { get; } = initializer;
+    public BoundExpression? Condition { get; } = condition;
+    public BoundExpression? Iterator { get; } = iterator;
+    public BoundBlockStatement Body { get; } = body;
 }
 
-public sealed class BoundContinueStatement : BoundStatement
+public sealed class BoundDoStatement(BoundBlockStatement body, BoundExpression condition, bool isUntil) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.DoStatement;
+    public BoundBlockStatement Body { get; } = body;
+    public BoundExpression Condition { get; } = condition;
+    public bool IsUntil { get; } = isUntil;
+}
+
+public sealed record BoundSwitchClause(BoundExpression? Label, BoundBlockStatement Body);
+
+public sealed class BoundSwitchStatement(
+    BoundExpression condition, IReadOnlyList<string> parameters, IReadOnlyList<BoundSwitchClause> clauses,
+    BoundBlockStatement? defaultBody) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.SwitchStatement;
+    public BoundExpression Condition { get; } = condition;
+    public IReadOnlyList<string> Parameters { get; } = parameters;
+    public IReadOnlyList<BoundSwitchClause> Clauses { get; } = clauses;
+    public BoundBlockStatement? DefaultBody { get; } = defaultBody;
+}
+
+public sealed record BoundCatchClause(IReadOnlyList<TypeSymbol> Types, BoundBlockStatement Body);
+
+public sealed class BoundTryStatement(
+    BoundBlockStatement body, IReadOnlyList<BoundCatchClause> catches,
+    BoundBlockStatement? finallyBody) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.TryStatement;
+    public BoundBlockStatement Body { get; } = body;
+    public IReadOnlyList<BoundCatchClause> Catches { get; } = catches;
+    public BoundBlockStatement? FinallyBody { get; } = finallyBody;
+}
+
+public sealed class BoundThrowStatement(BoundExpression? expression) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.ThrowStatement;
+    public BoundExpression? Expression { get; } = expression;
+}
+
+public sealed class BoundExitStatement(BoundExpression? expression) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.ExitStatement;
+    public BoundExpression? Expression { get; } = expression;
+}
+
+public sealed class BoundAttributeStatement(
+    string name, IReadOnlyList<BoundExpression> arguments) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.AttributeStatement;
+    public string Name { get; } = name;
+    public IReadOnlyList<BoundExpression> Arguments { get; } = arguments;
+}
+
+public sealed record BoundAttributeData(string Name, IReadOnlyList<BoundExpression> Arguments);
+
+public sealed record BoundParameterMetadata(
+    SemanticSymbol Symbol,
+    TypeSymbol? TypeConstraint,
+    IReadOnlyList<BoundAttributeData> Attributes);
+
+public sealed class BoundParameterBlockStatement(
+    IReadOnlyList<SemanticSymbol> parameters,
+    IReadOnlyList<BoundParameterMetadata>? parameterMetadata = null) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.ParameterBlockStatement;
+    public IReadOnlyList<SemanticSymbol> Parameters { get; } = parameters;
+    public IReadOnlyList<BoundParameterMetadata> ParameterMetadata { get; } = parameterMetadata ?? [];
+}
+
+public sealed class BoundBreakStatement(string? label = null) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.BreakStatement;
+    public string? Label { get; } = label;
+}
+
+public sealed class BoundContinueStatement(string? label = null) : BoundStatement
 {
     public override BoundKind Kind => BoundKind.ContinueStatement;
+    public string? Label { get; } = label;
+}
+
+public sealed class BoundLabeledStatement(string label, BoundStatement statement) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.LabeledStatement;
+    public string Label { get; } = label;
+    public BoundStatement Statement { get; } = statement;
 }
 
 public sealed class BoundReturnStatement(BoundExpression? expression) : BoundStatement
@@ -81,10 +170,12 @@ public sealed class BoundReturnStatement(BoundExpression? expression) : BoundSta
 public sealed class BoundFunctionDeclaration(
     SemanticSymbol function,
     IReadOnlyList<SemanticSymbol> parameters,
-    BoundBlockStatement body) : BoundStatement
+    BoundBlockStatement body,
+    IReadOnlyList<BoundParameterMetadata>? parameterMetadata = null) : BoundStatement
 {
     public override BoundKind Kind => BoundKind.FunctionDeclaration;
     public SemanticSymbol Function { get; } = function;
     public IReadOnlyList<SemanticSymbol> Parameters { get; } = parameters;
     public BoundBlockStatement Body { get; } = body;
+    public IReadOnlyList<BoundParameterMetadata> ParameterMetadata { get; } = parameterMetadata ?? [];
 }

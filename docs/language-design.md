@@ -133,13 +133,16 @@ Loop control flow uses the same lazy graph. A loop condition has true and false
 successors, ordinary body exits and `continue` form back edges to the condition,
 and `break` targets the post-loop block. Nested loops use the innermost loop's
 targets. Traditional `for`, `do while`, `do until`, and `switch` forms are
-first-class recoverable syntax, as are `try`/`catch`/`finally`, `throw`, and
-`exit`. Assignment and compound-assignment expressions plus postfix increment
-and decrement support `for` clauses without token-group fallbacks. Pipelines,
-script-block arguments, casts, type expressions, indexing, instance/static
-member access, and invocation are explicit expression nodes. Missing
-delimiters retain these nodes and their children, giving syntax-driven linter
-rules a stable surface.
+first-class recoverable syntax and bound nodes, as are
+`try`/`catch`/`finally`, `throw`, and `exit`. Assignment and
+compound-assignment expressions plus prefix/postfix increment and decrement
+support `for` clauses without token-group fallbacks. Pipelines, script-block
+arguments, casts, type expressions, indexing, instance/static member access,
+and invocation are explicit syntax and bound expression nodes. Function-body
+`param(...)` declarations bind to the same parameter symbols as parenthesized
+function parameters, and script parameter blocks remain explicit in the bound
+tree. Missing delimiters retain these nodes and their children, giving
+syntax-driven linter rules a stable surface.
 
 Script attributes such as `[CmdletBinding()]` and parameter attributes such as
 `[Parameter()]` and validation annotations are distinct from type constraints.

@@ -46,17 +46,20 @@ and proposed type-system direction.
 ## Current executable slice
 
 The interpreter currently executes integer, Boolean, null, and string literals;
-variables and assignment; typed declarations; arithmetic; arrays and
-hashtables; branches; `while`/`foreach` loops; loop control; returns; comments;
-and parenthesized expressions. The compiler also exposes a recoverable bound
-tree for functions and resolved calls through `Compilation.GetBoundProgram()`.
-Command execution, pipelines, and the broader PowerShell grammar are subsequent
-compatibility slices.
+variables, assignment, and mutation; typed declarations; arithmetic and
+comparisons; arrays and hashtables; branches; `for`, `foreach`, `while`, and
+`do` loops; `switch`; labelled loop control; `try`/`catch`/`finally`, `throw`,
+and `exit`; functions and returns; casts, indexing, and CLR instance/static
+member invocation; comments; and parenthesized expressions. The compiler
+exposes the complete recoverable, syntax-independent representation through
+`Compilation.GetBoundProgram()`. Unresolved commands remain explicit bound
+calls with a local resolution diagnostic. Native command execution and
+PowerShell pipeline streaming are subsequent compatibility slices.
 
-The recoverable syntax API is broader than the executable slice. It exposes
-first-class nodes for pipelines, script blocks, casts, indexing, member calls,
-`for`, `foreach`, `while`, `do`, `switch`, exceptions, termination statements,
-and labelled loop control so lint rules can inspect source without executing it.
+Every first-class expression and statement produced by the parser has a
+corresponding bound representation. Structurally recovered generic syntax is
+the sole exception: it becomes an explicit bound error node with a diagnostic,
+allowing later valid statements to remain available to compiler consumers.
 
 ```powershell
 dotnet build Pwr.slnx

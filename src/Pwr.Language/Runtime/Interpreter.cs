@@ -1,4 +1,5 @@
 using Pwr.Language.Binding;
+using Pwr.Language.Semantics;
 using Pwr.Language.Syntax;
 
 namespace Pwr.Language.Runtime;
@@ -17,6 +18,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             return EvaluateStatements(program.Statements);
         }
         catch (ReturnSignal signal)
+        {
+            return signal.Value;
+        }
+        catch (ExitSignal signal)
         {
             return signal.Value;
         }
@@ -57,31 +62,39 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 }
                 return conditional.ElseBody is null ? null : EvaluateStatement(conditional.ElseBody);
             case BoundWhileStatement loop:
-                object? loopResult = null;
-                while (IsTrue(EvaluateExpression(loop.Condition)))
-                {
-                    try { loopResult = EvaluateStatement(loop.Body); }
-                    catch (ContinueSignal) { continue; }
-                    catch (BreakSignal) { break; }
-                }
-                return loopResult;
+                return EvaluateWhile(loop, null);
             case BoundForEachStatement loop:
-                object? forEachResult = null;
-                if (EvaluateExpression(loop.Collection) is System.Collections.IEnumerable values)
+                return EvaluateForEach(loop, null);
+            case BoundForStatement loop:
+                return EvaluateFor(loop, null);
+            case BoundDoStatement loop:
+                return EvaluateDo(loop, null);
+            case BoundSwitchStatement switchStatement:
+                return EvaluateSwitch(switchStatement);
+            case BoundTryStatement tryStatement:
+                return EvaluateTry(tryStatement);
+            case BoundThrowStatement throwStatement:
+                throw new ThrowSignal(throwStatement.Expression is null
+                    ? null : EvaluateExpression(throwStatement.Expression));
+            case BoundExitStatement exitStatement:
+                throw new ExitSignal(exitStatement.Expression is null
+                    ? 0L : EvaluateExpression(exitStatement.Expression));
+            case BoundAttributeStatement attribute:
+                foreach (var argument in attribute.Arguments) _ = EvaluateExpression(argument);
+                return null;
+            case BoundParameterBlockStatement parameterBlock:
+                foreach (var parameter in parameterBlock.Parameters)
                 {
-                    foreach (var value in values)
-                    {
-                        session.Variables[loop.Variable.Name] = new(loop.Variable.Type, false, value);
-                        try { forEachResult = EvaluateStatement(loop.Body); }
-                        catch (ContinueSignal) { continue; }
-                        catch (BreakSignal) { break; }
-                    }
+                    session.Variables.TryAdd(parameter.Name, new(
+                        parameter.Type, parameter.Type != TypeSymbol.Any, null));
                 }
-                return forEachResult;
-            case BoundBreakStatement:
-                throw new BreakSignal();
-            case BoundContinueStatement:
-                throw new ContinueSignal();
+                return null;
+            case BoundLabeledStatement labeled:
+                return EvaluateLabeled(labeled);
+            case BoundBreakStatement breakStatement:
+                throw new BreakSignal(breakStatement.Label);
+            case BoundContinueStatement continueStatement:
+                throw new ContinueSignal(continueStatement.Label);
             case BoundReturnStatement returnStatement:
                 throw new ReturnSignal(returnStatement.Expression is null
                     ? null : EvaluateExpression(returnStatement.Expression));
@@ -103,8 +116,182 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         BoundArrayExpression array => array.Elements.Select(EvaluateExpression).ToArray(),
         BoundHashtableExpression hashtable => EvaluateHashtable(hashtable),
         BoundMemberAccessExpression member => EvaluateMemberAccess(member),
+        BoundAssignmentExpression assignment => EvaluateAssignment(assignment),
+        BoundPostfixUnaryExpression postfix => EvaluatePostfix(postfix),
+        BoundPipelineExpression pipeline => EvaluatePipeline(pipeline),
+        BoundScriptBlockExpression scriptBlock => new Func<object?>(() => EvaluateStatement(scriptBlock.Body)),
+        BoundTypeExpression type => type.Type.ClrType,
+        BoundCastExpression cast => ConvertValue(EvaluateExpression(cast.Expression), cast.Type.ClrType),
+        BoundIndexExpression index => EvaluateIndex(index),
+        BoundInvocationExpression invocation => EvaluateInvocation(invocation),
+        BoundStaticMemberAccessExpression member => EvaluateStaticMemberAccess(member),
+        BoundInvocationOperatorExpression invocation => EvaluateInvocationOperator(invocation),
         _ => throw new InvalidOperationException($"Unexpected bound expression {expression.Kind}."),
     };
+
+    private object? EvaluateFor(BoundForStatement loop, string? label)
+    {
+        if (loop.Initializer is not null) _ = EvaluateExpression(loop.Initializer);
+        object? result = null;
+        while (loop.Condition is null || IsTrue(EvaluateExpression(loop.Condition)))
+        {
+            try { result = EvaluateStatement(loop.Body); }
+            catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label)) { }
+            catch (BreakSignal signal) when (MatchesLabel(signal.Label, label)) { break; }
+            if (loop.Iterator is not null) _ = EvaluateExpression(loop.Iterator);
+        }
+        return result;
+    }
+
+    private object? EvaluateWhile(BoundWhileStatement loop, string? label)
+    {
+        object? result = null;
+        while (IsTrue(EvaluateExpression(loop.Condition)))
+        {
+            try { result = EvaluateStatement(loop.Body); }
+            catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label)) { continue; }
+            catch (BreakSignal signal) when (MatchesLabel(signal.Label, label)) { break; }
+        }
+        return result;
+    }
+
+    private object? EvaluateForEach(BoundForEachStatement loop, string? label)
+    {
+        object? result = null;
+        if (EvaluateExpression(loop.Collection) is not System.Collections.IEnumerable values) return null;
+        foreach (var value in values)
+        {
+            session.Variables[loop.Variable.Name] = new(loop.Variable.Type, false, value);
+            try { result = EvaluateStatement(loop.Body); }
+            catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label)) { continue; }
+            catch (BreakSignal signal) when (MatchesLabel(signal.Label, label)) { break; }
+        }
+        return result;
+    }
+
+    private object? EvaluateDo(BoundDoStatement loop, string? label)
+    {
+        object? result = null;
+        do
+        {
+            try { result = EvaluateStatement(loop.Body); }
+            catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label)) { }
+            catch (BreakSignal signal) when (MatchesLabel(signal.Label, label)) { break; }
+        }
+        while (loop.IsUntil != IsTrue(EvaluateExpression(loop.Condition)));
+        return result;
+    }
+
+    private object? EvaluateLabeled(BoundLabeledStatement labeled) => labeled.Statement switch
+    {
+        BoundForStatement loop => EvaluateFor(loop, labeled.Label),
+        BoundDoStatement loop => EvaluateDo(loop, labeled.Label),
+        BoundWhileStatement loop => EvaluateWhile(loop, labeled.Label),
+        BoundForEachStatement loop => EvaluateForEach(loop, labeled.Label),
+        _ => EvaluateLabeledStatement(labeled),
+    };
+
+    private object? EvaluateLabeledStatement(BoundLabeledStatement labeled)
+    {
+        try { return EvaluateStatement(labeled.Statement); }
+        catch (BreakSignal signal) when (MatchesLabel(signal.Label, labeled.Label)) { return null; }
+    }
+
+    private object? EvaluateSwitch(BoundSwitchStatement statement)
+    {
+        var value = EvaluateExpression(statement.Condition);
+        foreach (var clause in statement.Clauses)
+        {
+            if (SwitchMatches(statement, value, EvaluateExpression(clause.Label!)))
+            {
+                return EvaluateSwitchBody(clause.Body);
+            }
+        }
+        return statement.DefaultBody is null ? null : EvaluateSwitchBody(statement.DefaultBody);
+    }
+
+    private object? EvaluateSwitchBody(BoundBlockStatement body)
+    {
+        try { return EvaluateStatement(body); }
+        catch (BreakSignal signal) when (signal.Label is null) { return null; }
+    }
+
+    private static bool SwitchMatches(BoundSwitchStatement statement, object? value, object? label)
+    {
+        var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        var pattern = Convert.ToString(label, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        var caseSensitive = statement.Parameters.Any(parameter =>
+            parameter.Equals("-CaseSensitive", StringComparison.OrdinalIgnoreCase));
+        var options = caseSensitive
+            ? System.Text.RegularExpressions.RegexOptions.None
+            : System.Text.RegularExpressions.RegexOptions.IgnoreCase;
+        if (statement.Parameters.Any(parameter => parameter.Equals("-Regex", StringComparison.OrdinalIgnoreCase)))
+        {
+            return System.Text.RegularExpressions.Regex.IsMatch(text, pattern, options);
+        }
+        if (statement.Parameters.Any(parameter => parameter.Equals("-Wildcard", StringComparison.OrdinalIgnoreCase)))
+        {
+            var regex = $"^{System.Text.RegularExpressions.Regex.Escape(pattern).Replace("\\*", ".*", StringComparison.Ordinal).Replace("\\?", ".", StringComparison.Ordinal)}$";
+            return System.Text.RegularExpressions.Regex.IsMatch(text, regex, options);
+        }
+        return string.Equals(text, pattern, caseSensitive
+            ? StringComparison.Ordinal
+            : StringComparison.OrdinalIgnoreCase);
+    }
+
+    private object? EvaluateTry(BoundTryStatement statement)
+    {
+        try
+        {
+            return EvaluateStatement(statement.Body);
+        }
+        catch (ThrowSignal signal)
+        {
+            var valueType = signal.Value?.GetType();
+            var clause = statement.Catches.FirstOrDefault(candidate => candidate.Types.Count == 0 ||
+                candidate.Types.Any(type => type.ClrType.IsAssignableFrom(signal.GetType()) ||
+                    valueType is not null && type.ClrType.IsAssignableFrom(valueType)));
+            if (clause is null) throw;
+            return EvaluateStatement(clause.Body);
+        }
+        finally
+        {
+            if (statement.FinallyBody is not null) _ = EvaluateStatement(statement.FinallyBody);
+        }
+    }
+
+    private object? EvaluatePipeline(BoundPipelineExpression expression)
+    {
+        object? result = null;
+        foreach (var element in expression.Elements) result = EvaluateExpression(element);
+        return result;
+    }
+
+    private object? EvaluateAssignment(BoundAssignmentExpression expression)
+    {
+        var current = ReadTarget(expression.Target);
+        var value = EvaluateExpression(expression.Expression);
+        value = expression.OperatorKind switch
+        {
+            SyntaxKind.EqualsToken => value,
+            SyntaxKind.PlusEqualsToken => ApplyBinary(current, SyntaxKind.PlusToken, value),
+            SyntaxKind.MinusEqualsToken => ApplyBinary(current, SyntaxKind.MinusToken, value),
+            SyntaxKind.StarEqualsToken => ApplyBinary(current, SyntaxKind.StarToken, value),
+            SyntaxKind.SlashEqualsToken => ApplyBinary(current, SyntaxKind.SlashToken, value),
+            _ => value,
+        };
+        WriteTarget(expression.Target, value);
+        return value;
+    }
+
+    private object? EvaluatePostfix(BoundPostfixUnaryExpression expression)
+    {
+        var value = ReadTarget(expression.Operand);
+        var updated = ApplyBinary(value, expression.OperatorKind == SyntaxKind.PlusPlusToken
+            ? SyntaxKind.PlusToken : SyntaxKind.MinusToken, 1L);
+        WriteTarget(expression.Operand, updated);
+        return value;
+    }
 
     private object? EvaluateCall(BoundCallExpression expression)
     {
@@ -113,7 +300,13 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             return null;
         }
 
-        var arguments = expression.Arguments.Select(EvaluateExpression).ToArray();
+        var arguments = expression.ParameterArguments.Count == 0
+            ? expression.Arguments.Select(EvaluateExpression).ToArray()
+            : [];
+        var parameterValues = expression.ParameterArguments.ToDictionary(
+            argument => argument.Parameter.Name,
+            argument => EvaluateExpression(argument.Value),
+            StringComparer.OrdinalIgnoreCase);
         var saved = new Dictionary<string, VariableState?>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < function.Parameters.Count; index++)
         {
@@ -122,7 +315,11 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             session.Variables[parameter.Name] = new(
                 parameter.Type,
                 parameter.Type != Semantics.TypeSymbol.Any,
-                index < arguments.Length ? arguments[index] : null);
+                parameterValues.TryGetValue(parameter.Name, out var namedValue)
+                    ? namedValue
+                    : expression.ParameterArguments.Count == 0 && index < arguments.Length
+                        ? arguments[index]
+                        : null);
         }
 
         try
@@ -183,6 +380,128 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             System.Reflection.BindingFlags.IgnoreCase)?.GetValue(receiver);
     }
 
+    private object? EvaluateStaticMemberAccess(BoundStaticMemberAccessExpression expression)
+    {
+        var type = EvaluateExpression(expression.Receiver) as Type;
+        return type?.GetProperty(expression.Name,
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.IgnoreCase)?.GetValue(null);
+    }
+
+    private object? EvaluateIndex(BoundIndexExpression expression)
+    {
+        var receiver = EvaluateExpression(expression.Receiver);
+        var index = EvaluateExpression(expression.Index);
+        return receiver switch
+        {
+            Array array => array.GetValue(Convert.ToInt32(index, System.Globalization.CultureInfo.InvariantCulture)),
+            System.Collections.IList list => list[Convert.ToInt32(index, System.Globalization.CultureInfo.InvariantCulture)],
+            System.Collections.IDictionary dictionary when index is not null => dictionary[index],
+            string text => text[Convert.ToInt32(index, System.Globalization.CultureInfo.InvariantCulture)].ToString(),
+            _ => null,
+        };
+    }
+
+    private object? EvaluateInvocation(BoundInvocationExpression expression)
+    {
+        var arguments = expression.Arguments.Select(EvaluateExpression).ToArray();
+        if (expression.Target is BoundMemberAccessExpression member)
+        {
+            var receiver = EvaluateExpression(member.Receiver);
+            return InvokeBestMethod(receiver?.GetType(), receiver, member.Name, arguments,
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.IgnoreCase);
+        }
+        if (expression.Target is BoundStaticMemberAccessExpression staticMember)
+        {
+            var type = EvaluateExpression(staticMember.Receiver) as Type;
+            return InvokeBestMethod(type, null, staticMember.Name, arguments,
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.IgnoreCase);
+        }
+        return EvaluateExpression(expression.Target) is Delegate callable
+            ? callable.DynamicInvoke(arguments)
+            : null;
+    }
+
+    private object? EvaluateInvocationOperator(BoundInvocationOperatorExpression expression)
+    {
+        var target = EvaluateExpression(expression.Command);
+        if (target is Delegate callable)
+        {
+            return callable.DynamicInvoke(expression.Arguments.Select(EvaluateExpression).ToArray());
+        }
+        return null;
+    }
+
+    private static object? InvokeBestMethod(
+        Type? type, object? receiver, string name, object?[] arguments,
+        System.Reflection.BindingFlags flags)
+    {
+        if (type is null) return null;
+        foreach (var method in type.GetMethods(flags).Where(method =>
+            method.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+            method.GetParameters().Length == arguments.Length))
+        {
+            try
+            {
+                var parameters = method.GetParameters();
+                var converted = arguments.Select((argument, index) =>
+                    ConvertValue(argument, parameters[index].ParameterType)).ToArray();
+                return method.Invoke(receiver, converted);
+            }
+            catch (ArgumentException) { }
+            catch (InvalidCastException) { }
+            catch (FormatException) { }
+        }
+        return null;
+    }
+
+    private object? ReadTarget(BoundExpression target) => target switch
+    {
+        BoundVariableExpression variable => session.Variables.GetValueOrDefault(variable.Variable.Name)?.Value,
+        BoundIndexExpression index => EvaluateIndex(index),
+        BoundMemberAccessExpression member => EvaluateMemberAccess(member),
+        _ => null,
+    };
+
+    private void WriteTarget(BoundExpression target, object? value)
+    {
+        switch (target)
+        {
+            case BoundVariableExpression variable:
+                session.Variables[variable.Variable.Name] = new(
+                    variable.Type,
+                    session.Variables.GetValueOrDefault(variable.Variable.Name)?.IsExplicitlyTyped ?? false,
+                    value);
+                break;
+            case BoundIndexExpression index:
+                var receiver = EvaluateExpression(index.Receiver);
+                var key = EvaluateExpression(index.Index);
+                if (receiver is System.Collections.IDictionary dictionary && key is not null) dictionary[key] = value;
+                else if (receiver is System.Collections.IList list)
+                    list[Convert.ToInt32(key, System.Globalization.CultureInfo.InvariantCulture)] = value;
+                break;
+            case BoundMemberAccessExpression member:
+                var instance = EvaluateExpression(member.Receiver);
+                instance?.GetType().GetProperty(member.Name,
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.IgnoreCase)?.SetValue(instance, value);
+                break;
+        }
+    }
+
+    private static object? ConvertValue(object? value, Type type)
+    {
+        if (value is null || type.IsInstanceOfType(value)) return value;
+        if (type.IsEnum) return Enum.Parse(type, Convert.ToString(value,
+            System.Globalization.CultureInfo.InvariantCulture)!, true);
+        return Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static bool MatchesLabel(string? signalLabel, string? loopLabel) =>
+        signalLabel is null || loopLabel is not null && signalLabel.Equals(loopLabel, StringComparison.OrdinalIgnoreCase);
+
     private static bool IsTrue(object? value) => value switch
     {
         null => false,
@@ -191,15 +510,39 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         _ => true,
     };
 
-    private sealed class BreakSignal : Exception;
-    private sealed class ContinueSignal : Exception;
+    private sealed class BreakSignal(string? label) : Exception
+    {
+        public string? Label { get; } = label;
+    }
+    private sealed class ContinueSignal(string? label) : Exception
+    {
+        public string? Label { get; } = label;
+    }
     private sealed class ReturnSignal(object? value) : Exception
     {
         public object? Value { get; } = value;
     }
 
-    private long EvaluateUnaryExpression(BoundUnaryExpression expression)
+    private sealed class ThrowSignal(object? value) : Exception
     {
+        public object? Value { get; } = value;
+    }
+
+    private sealed class ExitSignal(object? value) : Exception
+    {
+        public object? Value { get; } = value;
+    }
+
+    private object? EvaluateUnaryExpression(BoundUnaryExpression expression)
+    {
+        if (expression.OperatorKind is SyntaxKind.PlusPlusToken or SyntaxKind.MinusMinusToken)
+        {
+            var current = ReadTarget(expression.Operand);
+            var updated = ApplyBinary(current, expression.OperatorKind == SyntaxKind.PlusPlusToken
+                ? SyntaxKind.PlusToken : SyntaxKind.MinusToken, 1L);
+            WriteTarget(expression.Operand, updated);
+            return updated;
+        }
         var operand = (long)EvaluateExpression(expression.Operand)!;
         return expression.OperatorKind switch
         {
@@ -209,25 +552,60 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         };
     }
 
-    private object EvaluateBinaryExpression(BoundBinaryExpression expression)
+    private object? EvaluateBinaryExpression(BoundBinaryExpression expression)
     {
         var left = EvaluateExpression(expression.Left);
         var right = EvaluateExpression(expression.Right);
 
+        return ApplyBinary(left, expression.OperatorKind, right);
+    }
+
+    private static object? ApplyBinary(object? left, SyntaxKind operatorKind, object? right)
+    {
+        if (operatorKind is SyntaxKind.EqualsEqualsToken or SyntaxKind.NotEqualsToken)
+        {
+            var equal = Equals(left, right);
+            return operatorKind == SyntaxKind.EqualsEqualsToken ? equal : !equal;
+        }
+        if (operatorKind == SyntaxKind.AndToken) return IsTrue(left) && IsTrue(right);
+        if (operatorKind == SyntaxKind.OrToken) return IsTrue(left) || IsTrue(right);
+
         if (left is string leftString && right is string rightString)
         {
-            return string.Concat(leftString, rightString);
+            if (operatorKind == SyntaxKind.PlusToken) return string.Concat(leftString, rightString);
+            var comparison = string.Compare(leftString, rightString, StringComparison.OrdinalIgnoreCase);
+            return operatorKind switch
+            {
+                SyntaxKind.LessToken => comparison < 0,
+                SyntaxKind.LessOrEqualsToken => comparison <= 0,
+                SyntaxKind.GreaterToken => comparison > 0,
+                SyntaxKind.GreaterOrEqualsToken => comparison >= 0,
+                SyntaxKind.MatchToken => System.Text.RegularExpressions.Regex.IsMatch(leftString, rightString),
+                _ => null,
+            };
         }
 
         var leftInteger = (long)left!;
         var rightInteger = (long)right!;
-        return expression.OperatorKind switch
+        return operatorKind switch
         {
             SyntaxKind.PlusToken => checked(leftInteger + rightInteger),
             SyntaxKind.MinusToken => checked(leftInteger - rightInteger),
             SyntaxKind.StarToken => checked(leftInteger * rightInteger),
             SyntaxKind.SlashToken => leftInteger / rightInteger,
-            _ => throw new InvalidOperationException($"Unexpected binary operator {expression.OperatorKind}."),
+            SyntaxKind.LessToken => leftInteger < rightInteger,
+            SyntaxKind.LessOrEqualsToken => leftInteger <= rightInteger,
+            SyntaxKind.GreaterToken => leftInteger > rightInteger,
+            SyntaxKind.GreaterOrEqualsToken => leftInteger >= rightInteger,
+            SyntaxKind.RangeToken => CreateRange(leftInteger, rightInteger),
+            _ => throw new InvalidOperationException($"Unexpected binary operator {operatorKind}."),
         };
+    }
+
+    private static object?[] CreateRange(long start, long end)
+    {
+        var length = checked((int)(Math.Abs(checked(end - start)) + 1));
+        var step = start <= end ? 1L : -1L;
+        return Enumerable.Range(0, length).Select(index => (object?)(start + index * step)).ToArray();
     }
 }
