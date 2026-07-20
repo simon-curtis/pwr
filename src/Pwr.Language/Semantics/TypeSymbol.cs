@@ -28,6 +28,11 @@ public sealed record TypeSymbol(
 
     public static TypeSymbol? Lookup(string name)
     {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return null;
+        }
+
         var builtIn = name.ToLowerInvariant() switch
         {
             "any" or "object" => Any,
@@ -51,7 +56,7 @@ public sealed record TypeSymbol(
     private static TypeSymbol? ResolveClrType(string name)
     {
         if (name.EndsWith("[]", StringComparison.Ordinal) &&
-            ResolveClrType(name[..^2]) is { } element)
+            Lookup(name[..^2]) is { } element)
         {
             return CreateClrTypeSymbol(element.ClrType.MakeArrayType());
         }

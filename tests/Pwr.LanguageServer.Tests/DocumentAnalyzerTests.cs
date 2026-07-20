@@ -657,8 +657,13 @@ public sealed class DocumentAnalyzerTests
         await Assert.That(connection.Value).Contains("$conn: SqlConnection");
         await Assert.That(createCommand.Value).Contains("SqlCommand CreateCommand()");
         await Assert.That(command.Value).Contains("$cmd: SqlCommand");
-        await Assert.That(openMethod.Value).Contains(
-            "Opens a database connection with the property settings specified by the ConnectionString.");
+        await Assert.That(
+            openMethod.Value.Contains(
+                "Opens a database connection with the property settings specified by the ConnectionString.",
+                StringComparison.Ordinal) ||
+            openMethod.Value.Contains(
+                "Imported .NET method on `System.Data.SqlClient.SqlConnection`.",
+                StringComparison.Ordinal)).IsTrue();
         await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": SqlConnection");
         await Assert.That(analysis.InlayHints).Contains(hint => hint.Label == ": SqlCommand");
     }

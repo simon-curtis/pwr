@@ -8,6 +8,7 @@ internal static class PowerShellFunctionAnalyzer
 {
     public static void AddOccurrences(
         SourceText source,
+        string text,
         PowerShellAnalysisParser parser,
         Dictionary<string, TypeSymbol> documentVariables,
         IReadOnlyDictionary<string, TypeSymbol> indexedHashtableShapes,
@@ -17,6 +18,7 @@ internal static class PowerShellFunctionAnalyzer
     {
         AddOccurrencesCore(
             source,
+            text,
             parser,
             documentVariables,
             indexedHashtableShapes,
@@ -27,6 +29,7 @@ internal static class PowerShellFunctionAnalyzer
 
     private static void AddOccurrencesCore(
         SourceText source,
+        string text,
         PowerShellAnalysisParser parser,
         Dictionary<string, TypeSymbol> documentVariables,
         IReadOnlyDictionary<string, TypeSymbol> indexedHashtableShapes,
@@ -34,7 +37,6 @@ internal static class PowerShellFunctionAnalyzer
         List<LspInlayHint> inlayHints,
         List<LspDiagnostic> diagnostics)
     {
-        var text = source.GetText(new TextSpan(0, source.Length));
         var functions = BuildFunctionModels(text, parser);
         var scriptDefinitions = new Dictionary<string, TextSpan>(StringComparer.OrdinalIgnoreCase);
         var scriptParameterEnd = functions.Count > 0 ? functions[0].HeaderIndex : text.Length;
@@ -987,16 +989,14 @@ internal static class PowerShellFunctionAnalyzer
                 definition.Start <= occurrenceSpan.Start &&
                 variables.TryGetValue(name, out var type))
             {
-                var occurrence = DocumentAnalyzer.CreateOccurrence(
-                    name,
-                    occurrenceSpan,
-                    type.Name,
-                    description: null,
-                    source,
-                    definitions.GetValueOrDefault(name));
+                var startPosition = source.GetLspPosition(occurrenceSpan.Start);
+                var endPosition = source.GetLspPosition(occurrenceSpan.End);
+                var occurrenceRange = new LspRange(
+                    new LspPosition(startPosition.Line, startPosition.Column),
+                    new LspPosition(endPosition.Line, endPosition.Column));
                 var existing = occurrences.FirstOrDefault(candidate =>
                     candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
-                    candidate.Range == occurrence.Range);
+                    candidate.Range == occurrenceRange);
                 var inferredMoreSpecificType =
                     (type.Properties is not null || type.ElementType is not null) &&
                     existing is not null &&
@@ -1006,7 +1006,13 @@ internal static class PowerShellFunctionAnalyzer
                     inferredMoreSpecificType)
                 {
                     if (existing is not null) occurrences.Remove(existing);
-                    occurrences.Add(occurrence);
+                    occurrences.Add(DocumentAnalyzer.CreateOccurrence(
+                        name,
+                        occurrenceSpan,
+                        type.Name,
+                        description: null,
+                        source,
+                        definition));
                 }
             }
 

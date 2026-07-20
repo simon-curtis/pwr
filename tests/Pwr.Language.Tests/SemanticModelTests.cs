@@ -19,6 +19,16 @@ public sealed class SemanticModelTests
     }
 
     [Test]
+    public async Task MalformedEmptyArrayElementType_ReportsDiagnosticWithoutThrowing()
+    {
+        using var compilation = Compilation.CreateScript("param([[]]$Value)");
+
+        var diagnostics = compilation.GetDiagnostics();
+
+        await Assert.That(diagnostics).IsNotEmpty();
+    }
+
+    [Test]
     public async Task CoreClrAndGenericTypesResolveWithoutAHost()
     {
         const string source =

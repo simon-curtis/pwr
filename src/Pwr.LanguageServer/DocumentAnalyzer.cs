@@ -97,6 +97,12 @@ public sealed class DocumentAnalysis(
 
 public static class DocumentAnalyzer
 {
+    private readonly record struct ScopedParameter(
+        string Name,
+        int DeclarationStart,
+        int ScopeStart,
+        int ScopeEnd);
+
     public static IReadOnlyList<LspDiagnostic> Analyze(string uri, string text) =>
         AnalyzeDocument(uri, text).Diagnostics;
 
@@ -141,38 +147,52 @@ public static class DocumentAnalyzer
             .Select(occurrence => occurrence.Span.Start)
             .ToHashSet();
         AddBuiltInCommandOccurrences(source, occurrences, compilerCommandStarts);
-        var powerShellParser = new PowerShellAnalysisParser(source.GetText(new TextSpan(0, source.Length)));
+        var powerShellParser = new PowerShellAnalysisParser(text);
         var indexedHashtableShapes = new Dictionary<string, TypeSymbol>(StringComparer.OrdinalIgnoreCase);
         PowerShellHashtableAnalyzer.AddOccurrences(source, powerShellParser, indexedHashtableShapes, occurrences);
         PowerShellFunctionAnalyzer.AddOccurrences(
             source,
+            text,
             powerShellParser,
             variables,
             indexedHashtableShapes,
             occurrences,
             hints,
             diagnostics);
-        AddUndeclaredVariableDiagnostics(source, powerShellParser, occurrences, diagnostics);
+        AddUndeclaredVariableDiagnostics(source, text, powerShellParser, occurrences, diagnostics);
 
         return new DocumentAnalysis(diagnostics, occurrences, hints);
     }
 
     private static void AddUndeclaredVariableDiagnostics(
         SourceText source,
+        string text,
         PowerShellAnalysisParser parser,
         IReadOnlyList<SymbolOccurrence> occurrences,
         List<LspDiagnostic> diagnostics)
     {
-        var text = source.GetText(new TextSpan(0, source.Length));
-        var scopedParameters = parser.ParseScopedParameters()
-            .Select(parameter => new
-            {
-                Name = text.Substring(parameter.Variable.Start, parameter.Variable.Length),
-                DeclarationStart = parameter.Variable.Start,
+        var scopedParameters = new List<ScopedParameter>();
+        foreach (var parameter in parser.ParseScopedParameters())
+        {
+            scopedParameters.Add(new ScopedParameter(
+                text.Substring(parameter.Variable.Start, parameter.Variable.Length),
+                parameter.Variable.Start,
                 parameter.ScopeStart,
-                parameter.ScopeEnd,
-            })
-            .ToArray();
+                parameter.ScopeEnd));
+        }
+
+        var firstDefinitions = new Dictionary<string, LspPosition>(StringComparer.OrdinalIgnoreCase);
+        foreach (var occurrence in occurrences)
+        {
+            var definition = occurrence.DefinitionRange?.Start;
+            if (definition is not null &&
+                (!firstDefinitions.TryGetValue(occurrence.Name, out var current) ||
+                 Compare(definition, current) < 0))
+            {
+                firstDefinitions[occurrence.Name] = definition;
+            }
+        }
+
         foreach (var variable in parser.Variables)
         {
             var byteStart = System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(0, variable.Start));
@@ -183,23 +203,26 @@ public static class DocumentAnalyzer
                 new LspPosition(start.Line, start.Column),
                 new LspPosition(end.Line, end.Column));
             var name = text.Substring(variable.Start, variable.Length);
-            if (scopedParameters.Any(parameter =>
-                parameter.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
-                variable.Start >= parameter.DeclarationStart &&
-                variable.Start >= parameter.ScopeStart &&
-                variable.End <= parameter.ScopeEnd))
+            var isScopedParameter = false;
+            foreach (var parameter in scopedParameters)
+            {
+                if (parameter.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                    variable.Start >= parameter.DeclarationStart &&
+                    variable.Start >= parameter.ScopeStart &&
+                    variable.End <= parameter.ScopeEnd)
+                {
+                    isScopedParameter = true;
+                    break;
+                }
+            }
+
+            if (isScopedParameter)
             {
                 continue;
             }
 
-            var firstDefinition = occurrences
-                .Where(occurrence => occurrence.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-                .Select(occurrence => occurrence.DefinitionRange?.Start)
-                .OfType<LspPosition>()
-                .OrderBy(position => position.Line)
-                .ThenBy(position => position.Character)
-                .FirstOrDefault();
-            if (firstDefinition is null || Compare(firstDefinition, range.Start) <= 0)
+            if (!firstDefinitions.TryGetValue(name, out var firstDefinition) ||
+                Compare(firstDefinition, range.Start) <= 0)
             {
                 continue;
             }

@@ -934,7 +934,7 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         }
 
         if (binary.OperatorToken.Kind is SyntaxKind.AndToken or SyntaxKind.OrToken &&
-            left == TypeSymbol.Bool && right == TypeSymbol.Bool)
+            IsBooleanLike(left) && IsBooleanLike(right))
         {
             return TypeSymbol.Bool;
         }
@@ -1278,8 +1278,12 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
     };
 
     private static bool CanAssign(TypeSymbol target, TypeSymbol source) =>
-        target == TypeSymbol.Any || target == TypeSymbol.Error || source == TypeSymbol.Error ||
+        target == TypeSymbol.Any || target == TypeSymbol.Error || source == TypeSymbol.Any ||
+        source == TypeSymbol.Error ||
         target == source || (source == TypeSymbol.Null && !target.ClrType.IsValueType);
+
+    private static bool IsBooleanLike(TypeSymbol type) =>
+        type == TypeSymbol.Bool || type == TypeSymbol.Switch;
 
     private static SemanticSymbol CreateSymbol(
         SemanticSymbolDefinition definition,

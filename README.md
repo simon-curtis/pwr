@@ -132,6 +132,9 @@ For sustained parser profiling (excluding process startup and file I/O):
 dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-parser --script <script.ps1>
 ```
 
+Add `--compare-pwsh` to measure PowerShell's in-process `Parser.ParseInput` with
+the same preloaded fixture, warmup count, iteration count, and allocation metric.
+
 For a statistically rigorous in-process comparison between PWR and PowerShell's
 `System.Management.Automation` parser with BenchmarkDotNet (the fixture is loaded
 before timed operations):
@@ -144,8 +147,11 @@ Profile complete document analysis, including PowerShell semantic enrichment but
 excluding startup and file I/O:
 
 ```powershell
-dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-analysis --script <script.ps1>
+dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-analysis --script <script.ps1> --max-allocated-bytes 1300000
 ```
+
+`--max-allocated-bytes` is optional and makes the probe fail when average managed
+allocations per complete analysis exceed the supplied byte ceiling.
 
 ## VS Code language server
 

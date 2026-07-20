@@ -9,6 +9,7 @@ internal static class AnalysisProbe
         var scriptPath = Path.GetFullPath(GetStringOption(args, "--script") ?? defaultFixture);
         var iterations = GetIntOption(args, "--iterations", 1_000);
         var warmup = GetIntOption(args, "--warmup", 20);
+        var maximumAllocatedBytes = GetLongOption(args, "--max-allocated-bytes");
         var text = File.ReadAllText(scriptPath);
         var uri = new Uri(scriptPath).AbsoluteUri;
         var sample = DocumentAnalyzer.AnalyzeDocument(uri, text);
@@ -35,11 +36,21 @@ internal static class AnalysisProbe
 
         stopwatch.Stop();
         var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        var allocatedPerAnalysis = allocated / (double)iterations;
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"Analysis probe: {iterations:N0} analyses, " +
             $"{stopwatch.Elapsed.TotalMilliseconds / iterations:F3} ms/analysis, " +
-            $"{allocated / (double)iterations:N0} B/analysis, checksum {checksum}."));
+            $"{allocatedPerAnalysis:N0} B/analysis, checksum {checksum}."));
+        if (maximumAllocatedBytes is not null && allocatedPerAnalysis > maximumAllocatedBytes.Value)
+        {
+            Console.Error.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Analysis allocation limit exceeded: {allocatedPerAnalysis:N0} > " +
+                $"{maximumAllocatedBytes.Value:N0} B/analysis."));
+            return 1;
+        }
+
         return 0;
     }
 
@@ -59,5 +70,11 @@ internal static class AnalysisProbe
     {
         var value = GetStringOption(args, name);
         return value is null ? defaultValue : int.Parse(value, CultureInfo.InvariantCulture);
+    }
+
+    private static long? GetLongOption(string[] args, string name)
+    {
+        var value = GetStringOption(args, name);
+        return value is null ? null : long.Parse(value, CultureInfo.InvariantCulture);
     }
 }
