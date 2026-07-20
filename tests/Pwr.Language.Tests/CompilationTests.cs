@@ -177,6 +177,20 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_OmittedFunctionArgument_UsesBoundDefaultValue()
+    {
+        const string source = """
+            function Get-Value([int]$Value = 42) { return $Value }
+            Get-Value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
     public async Task Evaluate_CastIndexAndMemberInvocation_ExecuteBoundExpressions()
     {
         const string source = """

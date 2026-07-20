@@ -130,8 +130,7 @@ public sealed class BoundTreeTests
         var staticInvocation = (BoundInvocationExpression)
             ((BoundAssignmentStatement)program.Statements[5]).Expression;
         await Assert.That(staticInvocation.Target).IsTypeOf<BoundStaticMemberAccessExpression>();
-        var pipelineAssignment = (BoundAssignmentExpression)
-            ((BoundExpressionStatement)program.Statements[6]).Expression;
+        var pipelineAssignment = (BoundAssignmentStatement)program.Statements[6];
         await Assert.That(pipelineAssignment.Expression).IsTypeOf<BoundPipelineExpression>();
         var invocationOperator = (BoundInvocationOperatorExpression)
             ((BoundExpressionStatement)program.Statements[7]).Expression;
@@ -238,6 +237,56 @@ public sealed class BoundTreeTests
             .IsEquivalentTo(["Parameter", "ValidateNotNullOrEmpty"]);
         var mandatory = (BoundAssignmentExpression)metadata.Attributes[0].Arguments.Single();
         await Assert.That(((BoundLiteralExpression)mandatory.Target).Value).IsEqualTo("Mandatory");
+    }
+
+    [Test]
+    public async Task GetBoundProgram_PreservesParameterDefaultValue()
+    {
+        using var compilation = Compilation.CreateScript("param([int]$Count = 42)");
+
+        var program = compilation.GetBoundProgram();
+
+        var parameterBlock = (BoundParameterBlockStatement)program.Statements.Single();
+        var defaultValue = (BoundLiteralExpression)parameterBlock.ParameterMetadata.Single().DefaultValue!;
+        await Assert.That(defaultValue.Value).IsEqualTo(42L);
+        await Assert.That(defaultValue.Type).IsEqualTo(TypeSymbol.Int);
+    }
+
+    [Test]
+    public async Task GetBoundProgram_PreservesUsingNamedBlockAndTrapMetadata()
+    {
+        const string source = """
+            using namespace System.Text
+            begin { $started = $true }
+            trap [System.Exception] { continue }
+            """;
+        using var compilation = Compilation.CreateScript(source);
+
+        var program = compilation.GetBoundProgram();
+
+        await Assert.That(program.Diagnostics).IsEmpty();
+        var directive = (BoundUsingStatement)program.Statements[0];
+        await Assert.That(directive.DirectiveKind).IsEqualTo("namespace");
+        await Assert.That(directive.Name).IsEqualTo("System.Text");
+        await Assert.That(program.Statements[1]).IsTypeOf<BoundNamedBlockStatement>();
+        var trap = (BoundTrapStatement)program.Statements[2];
+        await Assert.That(trap.Type!.ClrType).IsEqualTo(typeof(Exception));
+        await Assert.That(trap.Body.Statements.Single()).IsTypeOf<BoundContinueStatement>();
+    }
+
+    [Test]
+    public async Task GetBoundProgram_PreservesEnumDeclaration()
+    {
+        using var compilation = Compilation.CreateScript("enum Status : int { Pending; Complete = 42 }");
+
+        var program = compilation.GetBoundProgram();
+
+        await Assert.That(program.Diagnostics).IsEmpty();
+        var declaration = (BoundEnumDeclaration)program.Statements.Single();
+        await Assert.That(declaration.Name).IsEqualTo("Status");
+        await Assert.That(declaration.UnderlyingType).IsEqualTo("int");
+        await Assert.That(declaration.Members).Count().IsEqualTo(2);
+        await Assert.That(((BoundLiteralExpression)declaration.Members[1].Value!).Value).IsEqualTo(42L);
     }
 
     private sealed class TestResolver : ISemanticResolver

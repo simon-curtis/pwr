@@ -8,6 +8,17 @@ namespace Pwr.Language.Tests;
 public sealed class SemanticModelTests
 {
     [Test]
+    public async Task ParameterDefaultValue_ReportsStaticTypeMismatch()
+    {
+        using var compilation = Compilation.CreateScript("param([int]$Count = 'many')");
+
+        var diagnostics = compilation.GetDiagnostics();
+
+        await Assert.That(diagnostics.Any(diagnostic => diagnostic.Message.Contains(
+            "Default value of type 'string'", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
     public async Task CoreClrAndGenericTypesResolveWithoutAHost()
     {
         const string source =

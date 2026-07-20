@@ -60,6 +60,13 @@ Every first-class expression and statement produced by the parser has a
 corresponding bound representation. Structurally recovered generic syntax is
 the sole exception: it becomes an explicit bound error node with a diagnostic,
 allowing later valid statements to remain available to compiler consumers.
+Parameter default values, `using` directives, `filter`/`workflow` declarations,
+function named blocks (`dynamicparam`, `begin`, `process`, `end`, and `clean`),
+typed `trap` statements, and `enum` declarations are first-class syntax. Enum
+members and parameter defaults retain their expressions through semantic and
+bound analysis. Valid expression statements enter the expression parser
+directly, so literal/parenthesized member calls and postfix mutation no longer
+fall back to structural recovery.
 
 ```powershell
 dotnet build Pwr.slnx

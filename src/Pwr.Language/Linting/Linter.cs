@@ -219,7 +219,29 @@ public static class Linter
                     ValidateLabel(continueStatement.Label, continueOnly: true);
                     return true;
                 case FunctionDeclarationSyntax function:
+                    AnalyzeParameters(function.Parameters.Count != 0
+                        ? function.Parameters
+                        : function.Body.Statements.OfType<ParamBlockSyntax>().FirstOrDefault()?.Parameters ?? []);
                     AnalyzeBlock(function.Body.Statements);
+                    return false;
+                case ParamBlockSyntax parameterBlock:
+                    AnalyzeParameters(parameterBlock.Parameters);
+                    return false;
+                case AttributeStatementSyntax attribute:
+                    foreach (var argument in attribute.Attribute.Arguments) AnalyzeExpression(argument);
+                    return false;
+                case NamedBlockStatementSyntax namedBlock:
+                    AnalyzeBlock(namedBlock.Body.Statements);
+                    return false;
+                case TrapStatementSyntax trap:
+                    AnalyzeBlock(trap.Body.Statements);
+                    return false;
+                case UsingStatementSyntax:
+                    return false;
+                case EnumDeclarationSyntax enumDeclaration:
+                    foreach (var member in enumDeclaration.Members)
+                        if (member.Value is not null)
+                            AnalyzeExpression(member.Value);
                     return false;
                 case IfStatementSyntax conditional:
                     return AnalyzeIf(conditional);
@@ -244,6 +266,17 @@ public static class Linter
                 default:
                     AnalyzeNestedScriptBlocks(statement);
                     return false;
+            }
+        }
+
+        private void AnalyzeParameters(IReadOnlyList<ParameterSyntax> parameters)
+        {
+            foreach (var parameter in parameters)
+            {
+                foreach (var attribute in parameter.Attributes)
+                    foreach (var argument in attribute.Arguments)
+                        AnalyzeExpression(argument);
+                if (parameter.DefaultValue is not null) AnalyzeExpression(parameter.DefaultValue);
             }
         }
 

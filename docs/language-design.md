@@ -147,7 +147,14 @@ syntax-driven linter rules a stable surface.
 Script attributes such as `[CmdletBinding()]` and parameter attributes such as
 `[Parameter()]` and validation annotations are distinct from type constraints.
 Attribute names and argument expressions remain directly queryable, while a
-parameter retains its ordered attribute list and optional type constraint.
+parameter retains its ordered attribute list, optional type constraint, and
+optional default-value expression in both syntax and bound metadata.
+
+`using` directives, `filter` and `workflow` declarations, function named
+blocks, typed `trap` statements, and enums are also first-class. Enum members
+retain explicit constant expressions, and named blocks expose ordinary block
+statements to semantic analysis and linting rather than hiding their bodies in
+token groups.
 
 Core CLR types, arrays, and PowerShell-style generic names resolve in the
 compiler without requiring a host-specific semantic resolver. Script-block

@@ -1,4 +1,5 @@
 using Pwr.Language.Semantics;
+using Pwr.Language.Syntax;
 
 namespace Pwr.Language.Binding;
 
@@ -20,11 +21,15 @@ public sealed class BoundVariableDeclaration(SemanticSymbol variable, BoundExpre
     public BoundExpression Initializer { get; } = initializer;
 }
 
-public sealed class BoundAssignmentStatement(SemanticSymbol variable, BoundExpression expression) : BoundStatement
+public sealed class BoundAssignmentStatement(
+    SemanticSymbol variable,
+    BoundExpression expression,
+    SyntaxKind operatorKind = SyntaxKind.EqualsToken) : BoundStatement
 {
     public override BoundKind Kind => BoundKind.AssignmentStatement;
     public SemanticSymbol Variable { get; } = variable;
     public BoundExpression Expression { get; } = expression;
+    public SyntaxKind OperatorKind { get; } = operatorKind;
 }
 
 public sealed class BoundExpressionStatement(BoundExpression expression) : BoundStatement
@@ -131,7 +136,8 @@ public sealed record BoundAttributeData(string Name, IReadOnlyList<BoundExpressi
 public sealed record BoundParameterMetadata(
     SemanticSymbol Symbol,
     TypeSymbol? TypeConstraint,
-    IReadOnlyList<BoundAttributeData> Attributes);
+    IReadOnlyList<BoundAttributeData> Attributes,
+    BoundExpression? DefaultValue);
 
 public sealed class BoundParameterBlockStatement(
     IReadOnlyList<SemanticSymbol> parameters,
@@ -140,6 +146,40 @@ public sealed class BoundParameterBlockStatement(
     public override BoundKind Kind => BoundKind.ParameterBlockStatement;
     public IReadOnlyList<SemanticSymbol> Parameters { get; } = parameters;
     public IReadOnlyList<BoundParameterMetadata> ParameterMetadata { get; } = parameterMetadata ?? [];
+}
+
+public sealed class BoundUsingStatement(string? directiveKind, string name) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.UsingStatement;
+    public string? DirectiveKind { get; } = directiveKind;
+    public string Name { get; } = name;
+}
+
+public sealed class BoundNamedBlockStatement(string name, BoundBlockStatement body) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.NamedBlockStatement;
+    public string Name { get; } = name;
+    public BoundBlockStatement Body { get; } = body;
+}
+
+public sealed class BoundTrapStatement(TypeSymbol? type, BoundBlockStatement body) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.TrapStatement;
+    public TypeSymbol? Type { get; } = type;
+    public BoundBlockStatement Body { get; } = body;
+}
+
+public sealed record BoundEnumMember(string Name, BoundExpression? Value);
+
+public sealed class BoundEnumDeclaration(
+    string name,
+    string? underlyingType,
+    IReadOnlyList<BoundEnumMember> members) : BoundStatement
+{
+    public override BoundKind Kind => BoundKind.EnumDeclaration;
+    public string Name { get; } = name;
+    public string? UnderlyingType { get; } = underlyingType;
+    public IReadOnlyList<BoundEnumMember> Members { get; } = members;
 }
 
 public sealed class BoundBreakStatement(string? label = null) : BoundStatement

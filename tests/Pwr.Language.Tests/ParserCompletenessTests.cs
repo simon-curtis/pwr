@@ -7,6 +7,56 @@ namespace Pwr.Language.Tests;
 public sealed class ParserCompletenessTests
 {
     [Test]
+    public async Task Parse_UsingNamedBlocksTrapAndFunctionVariants_AreFirstClass()
+    {
+        const string source = """
+            using namespace System.Text
+            using module './helpers.psm1'
+            filter Select-Enabled { process { $_ } }
+            workflow Invoke-Legacy { begin { $started = $true } end { $done = $true } }
+            trap [System.Exception] { continue }
+            """;
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).IsEmpty();
+        var directives = tree.Root.Statements.OfType<UsingStatementSyntax>().ToArray();
+        await Assert.That(directives).Count().IsEqualTo(2);
+        await Assert.That(directives[0].DirectiveKind!.Kind).IsEqualTo(SyntaxKind.NamespaceKeyword);
+        await Assert.That(directives[0].Name.Text).IsEqualTo("System.Text");
+        await Assert.That(directives[1].Name.Text).IsEqualTo("'./helpers.psm1'");
+        var functions = tree.Root.Statements.OfType<FunctionDeclarationSyntax>().ToArray();
+        await Assert.That(functions).Count().IsEqualTo(2);
+        await Assert.That(functions[0].FunctionKeyword.Kind).IsEqualTo(SyntaxKind.FilterKeyword);
+        await Assert.That(functions[0].Body.Statements.Single()).IsTypeOf<NamedBlockStatementSyntax>();
+        await Assert.That(functions[1].FunctionKeyword.Kind).IsEqualTo(SyntaxKind.WorkflowKeyword);
+        await Assert.That(tree.Root.Statements[^1]).IsTypeOf<TrapStatementSyntax>();
+    }
+
+    [Test]
+    public async Task Parse_EnumDeclaration_PreservesBaseTypeMembersAndValues()
+    {
+        const string source = """
+            enum Status : int {
+                Pending
+                Running = 4
+                Complete
+            }
+            """;
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).IsEmpty();
+        var declaration = (EnumDeclarationSyntax)tree.Root.Statements.Single();
+        await Assert.That(declaration.Name.Text).IsEqualTo("Status");
+        await Assert.That(declaration.UnderlyingType!.Text).IsEqualTo("int");
+        await Assert.That(declaration.Members).Count().IsEqualTo(3);
+        var running = declaration.Members[1];
+        await Assert.That(running.Name.Text).IsEqualTo("Running");
+        await Assert.That(((LiteralExpressionSyntax)running.Value!).Value).IsEqualTo(4L);
+    }
+
+    [Test]
     public async Task ScriptBlockParamBlockAllowsFollowingStatementWithoutSeparator()
     {
         const string source =

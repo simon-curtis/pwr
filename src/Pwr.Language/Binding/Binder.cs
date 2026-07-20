@@ -23,7 +23,8 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
             BindExpression(declaration.Initializer)),
         AssignmentStatementSyntax assignment => new BoundAssignmentStatement(
             GetSymbol(assignment, assignment.Variable, SemanticSymbolKind.Variable),
-            BindExpression(assignment.Expression)),
+            BindExpression(assignment.Expression),
+            assignment.EqualsToken.Kind),
         ExpressionStatementSyntax expression => new BoundExpressionStatement(BindExpression(expression.Expression)),
         FunctionDeclarationSyntax function => BindFunction(function),
         ReturnStatementSyntax returnStatement => new BoundReturnStatement(
@@ -59,6 +60,17 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
         BreakStatementSyntax breakStatement => new BoundBreakStatement(breakStatement.Label?.Text),
         ContinueStatementSyntax continueStatement => new BoundContinueStatement(continueStatement.Label?.Text),
         ParamBlockSyntax parameterBlock => BindParameterBlock(parameterBlock),
+        UsingStatementSyntax usingStatement => new BoundUsingStatement(
+            usingStatement.DirectiveKind?.Text, usingStatement.Name.Text),
+        NamedBlockStatementSyntax namedBlock => new BoundNamedBlockStatement(
+            namedBlock.Keyword.Text, BindBlock(namedBlock.Body)),
+        TrapStatementSyntax trap => new BoundTrapStatement(
+            trap.TypeConstraint is null ? null : GetType(trap.TypeConstraint), BindBlock(trap.Body)),
+        EnumDeclarationSyntax enumDeclaration => new BoundEnumDeclaration(
+            enumDeclaration.Name.Text,
+            enumDeclaration.UnderlyingType?.Text,
+            enumDeclaration.Members.Select(member => new BoundEnumMember(
+                member.Name.Text, member.Value is null ? null : BindExpression(member.Value))).ToArray()),
         GenericStatementSyntax or CompoundStatementSyntax => BindUnsupportedStatement(syntax),
         _ => BindUnsupportedStatement(syntax),
     };
@@ -89,7 +101,8 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
         symbol,
         syntax.TypeConstraint is null ? null : GetType(syntax.TypeConstraint),
         syntax.Attributes.Select(attribute => new BoundAttributeData(
-            attribute.Name.Text, attribute.Arguments.Select(BindExpression).ToArray())).ToArray());
+            attribute.Name.Text, attribute.Arguments.Select(BindExpression).ToArray())).ToArray(),
+        syntax.DefaultValue is null ? null : BindExpression(syntax.DefaultValue));
 
     private BoundBlockStatement BindBlock(BlockStatementSyntax syntax) =>
         new(syntax.Statements.Select(BindStatement).ToArray());

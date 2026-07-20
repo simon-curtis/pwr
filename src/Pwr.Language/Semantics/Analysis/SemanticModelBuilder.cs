@@ -119,6 +119,37 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                 BindStatement(labeled.Statement);
                 _types[labeled] = TypeSymbol.Void;
                 break;
+            case UsingStatementSyntax usingStatement:
+                _types[usingStatement] = TypeSymbol.Void;
+                break;
+            case NamedBlockStatementSyntax namedBlock:
+                foreach (var child in namedBlock.Body.Statements) BindStatement(child);
+                _types[namedBlock] = TypeSymbol.Void;
+                break;
+            case TrapStatementSyntax trap:
+                if (trap.TypeConstraint is not null)
+                {
+                    var type = ResolveTypeConstraint(trap.TypeConstraint);
+                    _types[trap.TypeConstraint] = type;
+                    _types[trap.TypeConstraint.Name] = type;
+                }
+                foreach (var child in trap.Body.Statements) BindStatement(child);
+                _types[trap] = TypeSymbol.Void;
+                break;
+            case EnumDeclarationSyntax enumDeclaration:
+                foreach (var member in enumDeclaration.Members)
+                {
+                    if (member.Value is not null)
+                    {
+                        var valueType = BindExpression(member.Value);
+                        if (valueType != TypeSymbol.Int && valueType != TypeSymbol.Error)
+                            _diagnostics.Report(member.Value.Span, "An enum member value must be an integer.");
+                    }
+                    _types[member] = TypeSymbol.Int;
+                    _types[member.Name] = TypeSymbol.Int;
+                }
+                _types[enumDeclaration] = TypeSymbol.Void;
+                break;
         }
     }
 
@@ -485,6 +516,17 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                 parameter.Variable.Span,
                 type,
                 SemanticOccurrenceRole.Declaration);
+
+            if (parameter.DefaultValue is not null)
+            {
+                var defaultType = BindExpression(parameter.DefaultValue);
+                if (type != TypeSymbol.Any && defaultType != TypeSymbol.Error &&
+                    !CanAssign(type, defaultType))
+                {
+                    _diagnostics.Report(parameter.DefaultValue.Span,
+                        $"Default value of type '{defaultType.Name}' cannot be assigned to parameter '{parameterSymbol.Name}' of type '{type.Name}'.");
+                }
+            }
         }
     }
 

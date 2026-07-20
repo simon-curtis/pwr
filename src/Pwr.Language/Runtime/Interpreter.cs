@@ -44,6 +44,19 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 return null;
             case BoundAssignmentStatement assignment:
                 var assignedValue = EvaluateExpression(assignment.Expression);
+                if (assignment.OperatorKind != SyntaxKind.EqualsToken)
+                {
+                    var existingValue = session.Variables.GetValueOrDefault(assignment.Variable.Name)?.Value;
+                    assignedValue = ApplyBinary(existingValue, assignment.OperatorKind switch
+                    {
+                        SyntaxKind.PlusEqualsToken => SyntaxKind.PlusToken,
+                        SyntaxKind.MinusEqualsToken => SyntaxKind.MinusToken,
+                        SyntaxKind.StarEqualsToken => SyntaxKind.StarToken,
+                        SyntaxKind.SlashEqualsToken => SyntaxKind.SlashToken,
+                        _ => throw new InvalidOperationException(
+                            $"Unexpected assignment operator {assignment.OperatorKind}."),
+                    }, assignedValue);
+                }
                 session.Variables[assignment.Variable.Name] = new(
                     assignment.Variable.Type,
                     session.Variables.TryGetValue(assignment.Variable.Name, out var existing) &&
@@ -83,11 +96,26 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 foreach (var argument in attribute.Arguments) _ = EvaluateExpression(argument);
                 return null;
             case BoundParameterBlockStatement parameterBlock:
-                foreach (var parameter in parameterBlock.Parameters)
+                for (var index = 0; index < parameterBlock.Parameters.Count; index++)
                 {
+                    var parameter = parameterBlock.Parameters[index];
+                    var metadata = index < parameterBlock.ParameterMetadata.Count
+                        ? parameterBlock.ParameterMetadata[index]
+                        : null;
+                    var defaultValue = metadata?.DefaultValue is null
+                        ? null
+                        : EvaluateExpression(metadata.DefaultValue);
                     session.Variables.TryAdd(parameter.Name, new(
-                        parameter.Type, parameter.Type != TypeSymbol.Any, null));
+                        parameter.Type, parameter.Type != TypeSymbol.Any, defaultValue));
                 }
+                return null;
+            case BoundUsingStatement:
+                return null;
+            case BoundNamedBlockStatement namedBlock:
+                return EvaluateStatement(namedBlock.Body);
+            case BoundTrapStatement:
+                return null;
+            case BoundEnumDeclaration:
                 return null;
             case BoundLabeledStatement labeled:
                 return EvaluateLabeled(labeled);
@@ -312,14 +340,22 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         {
             var parameter = function.Parameters[index];
             saved[parameter.Name] = session.Variables.GetValueOrDefault(parameter.Name);
+            var hasArgument = parameterValues.TryGetValue(parameter.Name, out var namedValue) ||
+                expression.ParameterArguments.Count == 0 && index < arguments.Length;
+            var argumentValue = parameterValues.ContainsKey(parameter.Name)
+                ? namedValue
+                : expression.ParameterArguments.Count == 0 && index < arguments.Length
+                    ? arguments[index]
+                    : null;
+            if (!hasArgument && index < function.ParameterMetadata.Count &&
+                function.ParameterMetadata[index].DefaultValue is { } defaultValue)
+            {
+                argumentValue = EvaluateExpression(defaultValue);
+            }
             session.Variables[parameter.Name] = new(
                 parameter.Type,
                 parameter.Type != Semantics.TypeSymbol.Any,
-                parameterValues.TryGetValue(parameter.Name, out var namedValue)
-                    ? namedValue
-                    : expression.ParameterArguments.Count == 0 && index < arguments.Length
-                        ? arguments[index]
-                        : null);
+                argumentValue);
         }
 
         try

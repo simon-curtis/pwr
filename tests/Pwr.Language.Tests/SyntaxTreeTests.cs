@@ -96,7 +96,8 @@ public sealed class SyntaxTreeTests
         await Assert.That(tree.Root.Statements.OfType<TryStatementSyntax>().Count()).IsEqualTo(1);
         var function = tree.Root.Statements.OfType<FunctionDeclarationSyntax>().Single();
         await Assert.That(function.Body.Statements.OfType<IfStatementSyntax>().Count()).IsEqualTo(1);
-        await Assert.That(tree.StructuralNodeCount).IsGreaterThan(0);
+        await Assert.That(tree.Root.Statements.Any(statement =>
+            statement is GenericStatementSyntax or CompoundStatementSyntax)).IsFalse();
         var tryStatement = tree.Root.Statements.OfType<TryStatementSyntax>().Single();
         await Assert.That(tryStatement.FinallyClause).IsNotNull();
     }
@@ -113,5 +114,33 @@ public sealed class SyntaxTreeTests
         var member = (MemberAccessExpressionSyntax)assignment.Expression;
         await Assert.That(member.Member.Text).IsEqualTo("Count");
         await Assert.That(member.Expression).IsTypeOf<ArrayExpressionSyntax>();
+    }
+
+    [Test]
+    public async Task Parse_ParameterDefaultValue_IsFirstClassExpression()
+    {
+        const string source = "param([string]$Path = (Join-Path $PSScriptRoot 'output.json'))";
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).IsEmpty();
+        var parameter = ((ParamBlockSyntax)tree.Root.Statements.Single()).Parameters.Single();
+        await Assert.That(parameter.EqualsToken!.Kind).IsEqualTo(SyntaxKind.EqualsToken);
+        var parenthesized = (ParenthesizedExpressionSyntax)parameter.DefaultValue!;
+        await Assert.That(parenthesized.Expression).IsTypeOf<CommandExpressionSyntax>();
+    }
+
+    [Test]
+    public async Task Parse_LiteralAndParenthesizedPostfixExpressions_AvoidGenericFallback()
+    {
+        const string source = "' value '.Trim()\n(1 + 2).ToString()\n$i++";
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).IsEmpty();
+        await Assert.That(tree.Root.Statements.All(statement =>
+            statement is ExpressionStatementSyntax)).IsTrue();
+        await Assert.That(tree.Root.Statements.Cast<ExpressionStatementSyntax>().All(statement =>
+            statement.Expression is not MissingExpressionSyntax)).IsTrue();
     }
 }

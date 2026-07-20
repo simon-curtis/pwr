@@ -1,3 +1,4 @@
+using Pwr.Language.Syntax.Expressions;
 using Pwr.Language.Text;
 
 namespace Pwr.Language.Syntax.Statements;
@@ -21,19 +22,25 @@ public sealed class TypeConstraintSyntax(
 public sealed class ParameterSyntax(
     IReadOnlyList<AttributeSyntax> attributes,
     TypeConstraintSyntax? typeConstraint,
-    SyntaxToken variable) : SyntaxNode
+    SyntaxToken variable,
+    SyntaxToken? equalsToken,
+    ExpressionSyntax? defaultValue) : SyntaxNode
 {
     public override SyntaxKind Kind => SyntaxKind.Parameter;
 
     public override TextSpan Span => TextSpan.FromBounds(
         Attributes.Count > 0 ? Attributes[0].Span.Start : TypeConstraint?.Span.Start ?? Variable.Span.Start,
-        Variable.Span.End);
+        DefaultValue?.Span.End ?? Variable.Span.End);
 
     public IReadOnlyList<AttributeSyntax> Attributes { get; } = attributes;
 
     public TypeConstraintSyntax? TypeConstraint { get; } = typeConstraint;
 
     public SyntaxToken Variable { get; } = variable;
+
+    public SyntaxToken? EqualsToken { get; } = equalsToken;
+
+    public ExpressionSyntax? DefaultValue { get; } = defaultValue;
 }
 
 public sealed class ParamBlockSyntax(

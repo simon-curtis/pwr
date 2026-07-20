@@ -82,6 +82,7 @@ internal sealed class Parser : IDisposable
             }
 
             if (statement is not ParamBlockSyntax &&
+                !(statement is NamedBlockStatementSyntax && IsNamedBlockKeyword(Current.Kind)) &&
                 !IsSeparator(Current.Kind) && Current.Kind != SyntaxKind.EndOfFileToken && Current.Kind != closeKind)
             {
                 _diagnostics.Report(Current.Span, $"Expected a statement separator, found '{GetText(Current)}'.");
@@ -108,9 +109,30 @@ internal sealed class Parser : IDisposable
             return new AttributeStatementSyntax(ParseAttribute());
         }
 
-        if (Current.Kind == SyntaxKind.FunctionKeyword)
+        if (Current.Kind is SyntaxKind.FunctionKeyword or SyntaxKind.FilterKeyword or SyntaxKind.WorkflowKeyword)
         {
             return ParseFunctionDeclaration();
+        }
+
+        if (Current.Kind == SyntaxKind.UsingKeyword)
+        {
+            return ParseUsingStatement();
+        }
+
+        if (Current.Kind is SyntaxKind.BeginKeyword or SyntaxKind.ProcessKeyword or SyntaxKind.EndKeyword or
+            SyntaxKind.CleanKeyword or SyntaxKind.DynamicParamKeyword)
+        {
+            return ParseNamedBlockStatement();
+        }
+
+        if (Current.Kind == SyntaxKind.TrapKeyword)
+        {
+            return ParseTrapStatement();
+        }
+
+        if (Current.Kind == SyntaxKind.EnumKeyword)
+        {
+            return ParseEnumDeclaration();
         }
 
         if (Current.Kind == SyntaxKind.ParamKeyword)
@@ -178,19 +200,12 @@ internal sealed class Parser : IDisposable
             return ParseLetStatement();
         }
 
-        if (Current.Kind == SyntaxKind.VariableToken && IsAssignmentOperator(Peek(1).Kind) &&
-            (IsExpressionBoundary(Peek(2).Kind) || IsSimpleExpressionStatement(offset: 2) ||
-             IsCommandExpressionStatement(offset: 2) ||
-             Peek(2).Kind is SyntaxKind.AtParenthesisToken or SyntaxKind.AtBraceToken or
-                SyntaxKind.OpenBracketToken))
+        if (Current.Kind == SyntaxKind.VariableToken && IsAssignmentOperator(Peek(1).Kind))
         {
             return ParseAssignmentStatement();
         }
 
-        if (IsSimpleExpressionStatement(offset: 0) || IsCommandExpressionStatement(offset: 0) ||
-            IsPipelineExpressionStatement() ||
-            IsMemberExpressionStatement() || IsPostfixExpressionStatement() ||
-            Current.Kind is SyntaxKind.AmpersandToken or SyntaxKind.DotToken)
+        if (CanStartExpression(Current.Kind))
         {
             return new ExpressionStatementSyntax(ParseExpression());
         }
@@ -404,7 +419,7 @@ internal sealed class Parser : IDisposable
 
     private FunctionDeclarationSyntax ParseFunctionDeclaration()
     {
-        var functionKeyword = MatchToken(SyntaxKind.FunctionKeyword);
+        var functionKeyword = NextToken();
         var name = MatchToken(SyntaxKind.IdentifierToken);
         SyntaxToken? openParenthesis = null;
         SyntaxToken? closeParenthesis = null;
@@ -425,6 +440,92 @@ internal sealed class Parser : IDisposable
             parameters,
             closeParenthesis,
             body);
+    }
+
+    private UsingStatementSyntax ParseUsingStatement()
+    {
+        var keyword = MatchToken(SyntaxKind.UsingKeyword);
+        SyntaxToken? directiveKind = null;
+        if (Current.Kind is SyntaxKind.NamespaceKeyword or SyntaxKind.ModuleKeyword or SyntaxKind.AssemblyKeyword)
+        {
+            directiveKind = NextToken();
+        }
+
+        var start = Current.Span.Start;
+        var end = start;
+        while (!IsExpressionBoundary(Current.Kind))
+        {
+            end = NextRawToken().Span.End;
+        }
+        if (end == start)
+        {
+            _diagnostics.Report(Current.Span, "A using directive requires a name or path.");
+        }
+        var name = new SyntaxToken(SyntaxKind.IdentifierToken, _source, TextSpan.FromBounds(start, end));
+        return new UsingStatementSyntax(keyword, directiveKind, name);
+    }
+
+    private NamedBlockStatementSyntax ParseNamedBlockStatement()
+    {
+        var keyword = NextToken();
+        SkipSeparators();
+        return new NamedBlockStatementSyntax(keyword, ParseBlockStatement());
+    }
+
+    private TrapStatementSyntax ParseTrapStatement()
+    {
+        var keyword = MatchToken(SyntaxKind.TrapKeyword);
+        TypeConstraintSyntax? typeConstraint = null;
+        if (Current.Kind == SyntaxKind.OpenBracketToken)
+        {
+            var open = NextToken();
+            var start = Current.Span.Start;
+            var end = start;
+            while (Current.Kind is not (SyntaxKind.CloseBracketToken or SyntaxKind.EndOfFileToken) &&
+                !IsSeparator(Current.Kind))
+            {
+                end = NextRawToken().Span.End;
+            }
+            var name = new SyntaxToken(SyntaxKind.IdentifierToken, _source, TextSpan.FromBounds(start, end));
+            typeConstraint = new TypeConstraintSyntax(open, name, MatchToken(SyntaxKind.CloseBracketToken));
+        }
+        SkipSeparators();
+        return new TrapStatementSyntax(keyword, typeConstraint, ParseBlockStatement());
+    }
+
+    private EnumDeclarationSyntax ParseEnumDeclaration()
+    {
+        var keyword = MatchToken(SyntaxKind.EnumKeyword);
+        var name = MatchToken(SyntaxKind.IdentifierToken);
+        SyntaxToken? colon = null;
+        SyntaxToken? underlyingType = null;
+        if (Current.Kind == SyntaxKind.ColonToken)
+        {
+            colon = NextToken();
+            underlyingType = MatchToken(SyntaxKind.IdentifierToken);
+        }
+        SkipSeparators();
+        var openBrace = MatchToken(SyntaxKind.OpenBraceToken);
+        var members = new List<EnumMemberSyntax>();
+        SkipSeparators();
+        while (Current.Kind is not (SyntaxKind.CloseBraceToken or SyntaxKind.EndOfFileToken))
+        {
+            var memberName = MatchToken(SyntaxKind.IdentifierToken);
+            SyntaxToken? equals = null;
+            ExpressionSyntax? value = null;
+            if (Current.Kind == SyntaxKind.EqualsToken)
+            {
+                equals = NextToken();
+                value = ParseExpression();
+            }
+            members.Add(new EnumMemberSyntax(memberName, equals, value));
+            if (Current.Kind == SyntaxKind.CommaToken) NextRawToken();
+            else if (!IsSeparator(Current.Kind) && Current.Kind != SyntaxKind.CloseBraceToken)
+                _diagnostics.Report(Current.Span, "Expected a separator between enum members.");
+            SkipSeparators();
+        }
+        return new EnumDeclarationSyntax(keyword, name, colon, underlyingType, openBrace, members,
+            MatchToken(SyntaxKind.CloseBraceToken));
     }
 
     private ParamBlockSyntax ParseParamBlock()
@@ -517,7 +618,17 @@ internal sealed class Parser : IDisposable
             typeConstraint = new TypeConstraintSyntax(openBracket, typeName, closeBracket);
         }
 
-        return new ParameterSyntax(attributes, typeConstraint, MatchToken(SyntaxKind.VariableToken));
+        var variable = MatchToken(SyntaxKind.VariableToken);
+        SyntaxToken? equalsToken = null;
+        ExpressionSyntax? defaultValue = null;
+        if (Current.Kind == SyntaxKind.EqualsToken)
+        {
+            equalsToken = NextToken();
+            defaultValue = IsExpressionBoundary(Current.Kind)
+                ? new MissingExpressionSyntax(new TextSpan(Current.Span.Start, 0))
+                : ParseExpression();
+        }
+        return new ParameterSyntax(attributes, typeConstraint, variable, equalsToken, defaultValue);
     }
 
     private bool LooksLikeAttribute()
@@ -1118,7 +1229,12 @@ internal sealed class Parser : IDisposable
         SyntaxKind.IdentifierToken or SyntaxKind.OpenParenthesisToken or SyntaxKind.OpenBracketToken or
         SyntaxKind.AtParenthesisToken or SyntaxKind.AtBraceToken or SyntaxKind.OpenBraceToken or
         SyntaxKind.PlusToken or SyntaxKind.MinusToken or SyntaxKind.NotToken or
+        SyntaxKind.PlusPlusToken or SyntaxKind.MinusMinusToken or
         SyntaxKind.AmpersandToken or SyntaxKind.DotToken;
+
+    private static bool IsNamedBlockKeyword(SyntaxKind kind) => kind is
+        SyntaxKind.BeginKeyword or SyntaxKind.ProcessKeyword or SyntaxKind.EndKeyword or
+        SyntaxKind.CleanKeyword or SyntaxKind.DynamicParamKeyword;
 
     private static bool IsExpressionBoundary(SyntaxKind kind) =>
         IsSeparator(kind) || kind is SyntaxKind.EndOfFileToken or
@@ -1133,131 +1249,7 @@ internal sealed class Parser : IDisposable
         }
 
         // Escape processing belongs in the eventual expandable-string parser.
-        // The simple-expression path only needs the unquoted scalar value.
         return System.Text.Encoding.UTF8.GetString(text[1..^1]);
-    }
-
-    private bool IsSimpleExpressionStatement(int offset)
-    {
-        var depth = 0;
-        for (var index = _position + offset; index < _tokenCount; index++)
-        {
-            var kind = _tokens[index].Kind;
-            if (depth == 0 && (IsSeparator(kind) || kind is SyntaxKind.EndOfFileToken or SyntaxKind.CloseBraceToken))
-            {
-                return index > _position + offset;
-            }
-
-            if (kind == SyntaxKind.OpenParenthesisToken)
-            {
-                depth++;
-                continue;
-            }
-
-            if (kind == SyntaxKind.CloseParenthesisToken)
-            {
-                if (--depth < 0)
-                {
-                    return false;
-                }
-
-                continue;
-            }
-
-            if (kind is not (
-                SyntaxKind.NumberToken or SyntaxKind.StringToken or SyntaxKind.VariableToken or
-                SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or SyntaxKind.NullKeyword or
-                SyntaxKind.PlusToken or SyntaxKind.MinusToken or SyntaxKind.StarToken or
-                SyntaxKind.SlashToken or SyntaxKind.NotToken or SyntaxKind.EqualsEqualsToken or
-                SyntaxKind.NotEqualsToken or SyntaxKind.LessToken or SyntaxKind.LessOrEqualsToken or
-                SyntaxKind.GreaterToken or SyntaxKind.GreaterOrEqualsToken or SyntaxKind.MatchToken or
-                SyntaxKind.InToken or SyntaxKind.AndToken or SyntaxKind.OrToken or
-                SyntaxKind.OpenParenthesisToken or SyntaxKind.CloseParenthesisToken))
-            {
-                return false;
-            }
-        }
-
-        return false;
-    }
-
-    private bool IsCommandExpressionStatement(int offset)
-    {
-        var firstKind = Peek(offset).Kind;
-        if (firstKind is not (SyntaxKind.IdentifierToken or SyntaxKind.OpenParenthesisToken))
-        {
-            return false;
-        }
-
-        var depth = 0;
-        for (var index = _position + offset; index < _tokenCount; index++)
-        {
-            var kind = _tokens[index].Kind;
-            if (depth == 0 && (IsSeparator(kind) || kind is SyntaxKind.EndOfFileToken or SyntaxKind.CloseBraceToken))
-            {
-                return index > _position + offset;
-            }
-
-            if (kind == SyntaxKind.OpenParenthesisToken)
-            {
-                depth++;
-            }
-            else if (kind == SyntaxKind.CloseParenthesisToken)
-            {
-                if (--depth < 0)
-                {
-                    return false;
-                }
-            }
-            else if (kind is not (
-                SyntaxKind.IdentifierToken or SyntaxKind.ParameterToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
-                SyntaxKind.NumberToken or SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or
-                SyntaxKind.NullKeyword or SyntaxKind.DotToken))
-            {
-                return false;
-            }
-        }
-
-        return false;
-    }
-
-    private bool IsMemberExpressionStatement()
-    {
-        if (Current.Kind != SyntaxKind.VariableToken)
-        {
-            return false;
-        }
-
-        var offset = 1;
-        var hasMember = false;
-        while (Peek(offset).Kind == SyntaxKind.DotToken && Peek(offset + 1).Kind == SyntaxKind.IdentifierToken)
-        {
-            hasMember = true;
-            offset += 2;
-        }
-
-        return hasMember && (IsSeparator(Peek(offset).Kind) ||
-            Peek(offset).Kind is SyntaxKind.EndOfFileToken or SyntaxKind.CloseBraceToken);
-    }
-
-    private bool IsPostfixExpressionStatement() =>
-        Current.Kind == SyntaxKind.OpenBracketToken ||
-        Current.Kind == SyntaxKind.VariableToken && Peek(1).Kind is
-            SyntaxKind.DotToken or SyntaxKind.OpenBracketToken or SyntaxKind.OpenParenthesisToken;
-
-    private bool IsPipelineExpressionStatement()
-    {
-        var depth = 0;
-        for (var offset = 0; ; offset++)
-        {
-            var kind = Peek(offset).Kind;
-            if (kind is SyntaxKind.EndOfFileToken or SyntaxKind.CloseBraceToken ||
-                depth == 0 && IsSeparator(kind)) return false;
-            if (kind is SyntaxKind.OpenParenthesisToken or SyntaxKind.AtParenthesisToken or
-                SyntaxKind.OpenBraceToken or SyntaxKind.AtBraceToken) depth++;
-            else if (kind is SyntaxKind.CloseParenthesisToken) depth--;
-            else if (kind == SyntaxKind.PipeToken && depth == 0) return true;
-        }
     }
 
     private static bool CanStartCommandArgument(SyntaxKind kind) => kind is

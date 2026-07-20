@@ -363,6 +363,19 @@ internal ref struct Lexer
         if (EqualsAsciiIgnoreCase(text, "break"u8)) return SyntaxKind.BreakKeyword;
         if (EqualsAsciiIgnoreCase(text, "exit"u8)) return SyntaxKind.ExitKeyword;
         if (EqualsAsciiIgnoreCase(text, "default"u8)) return SyntaxKind.DefaultKeyword;
+        if (EqualsAsciiIgnoreCase(text, "using"u8)) return SyntaxKind.UsingKeyword;
+        if (EqualsAsciiIgnoreCase(text, "namespace"u8)) return SyntaxKind.NamespaceKeyword;
+        if (EqualsAsciiIgnoreCase(text, "module"u8)) return SyntaxKind.ModuleKeyword;
+        if (EqualsAsciiIgnoreCase(text, "assembly"u8)) return SyntaxKind.AssemblyKeyword;
+        if (EqualsAsciiIgnoreCase(text, "begin"u8)) return SyntaxKind.BeginKeyword;
+        if (EqualsAsciiIgnoreCase(text, "process"u8)) return SyntaxKind.ProcessKeyword;
+        if (EqualsAsciiIgnoreCase(text, "end"u8)) return SyntaxKind.EndKeyword;
+        if (EqualsAsciiIgnoreCase(text, "clean"u8)) return SyntaxKind.CleanKeyword;
+        if (EqualsAsciiIgnoreCase(text, "dynamicparam"u8)) return SyntaxKind.DynamicParamKeyword;
+        if (EqualsAsciiIgnoreCase(text, "trap"u8)) return SyntaxKind.TrapKeyword;
+        if (EqualsAsciiIgnoreCase(text, "filter"u8)) return SyntaxKind.FilterKeyword;
+        if (EqualsAsciiIgnoreCase(text, "workflow"u8)) return SyntaxKind.WorkflowKeyword;
+        if (EqualsAsciiIgnoreCase(text, "enum"u8)) return SyntaxKind.EnumKeyword;
         return SyntaxKind.IdentifierToken;
     }
 
