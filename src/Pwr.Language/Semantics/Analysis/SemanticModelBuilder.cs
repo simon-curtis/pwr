@@ -503,7 +503,7 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
     private static string GetParameterSignature(ParameterSyntax parameter) =>
         parameter.TypeConstraint is null
             ? parameter.Variable.Text
-            : $"[{parameter.TypeConstraint.Name.Text}]{parameter.Variable.Text}";
+            : $"{parameter.Variable.Text}: {parameter.TypeConstraint.Name.Text}";
 
     private static IReadOnlyList<ParameterSyntax> GetFunctionParameters(FunctionDeclarationSyntax function) =>
         function.Parameters.Count != 0

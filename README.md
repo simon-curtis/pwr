@@ -206,6 +206,8 @@ constructor, collection, variable, and member inference without separate
 top-level implementations.
 Script-level `[CmdletBinding()] param(...)` declarations seed that same scope;
 typed parameters, including `[switch]`, provide hover and Go to Definition.
+Function hover renders signatures with name-first type annotations, for example
+`function Invoke-SqlFile($Server: string, $Path: string, $Audit: hashtable): any`.
 Parentheses inside parameter comments do not truncate parameter discovery.
 Within functions, `@{}` infers `hashtable`, while `[ordered]@{}` infers the
 runtime `OrderedDictionary` type and retains its imported .NET members.

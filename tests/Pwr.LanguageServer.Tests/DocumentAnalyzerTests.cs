@@ -135,7 +135,7 @@ public sealed class DocumentAnalyzerTests
             throw new InvalidOperationException("Function call hover was not produced.");
 
         await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
-        await Assert.That(function.Value).Contains("function Expand-Vars([string]$Text, [hashtable]$Vars): string");
+        await Assert.That(function.Value).Contains("function Expand-Vars($Text: string, $Vars: hashtable): string");
         await Assert.That(textParameter.Value).Contains("$Text: string");
         await Assert.That(varsParameter.Value).Contains("$Vars: hashtable");
         await Assert.That(keys.Value).Contains("Keys: ICollection");
@@ -484,7 +484,7 @@ public sealed class DocumentAnalyzerTests
             throw new InvalidOperationException("Chained Trim method hover was not produced.");
 
         await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
-        await Assert.That(function.Value).Contains("function Get-Capture([string]$Text): string");
+        await Assert.That(function.Value).Contains("function Get-Capture($Text: string): string");
         await Assert.That(firstTrim.Value).Contains("string Trim()");
         await Assert.That(secondTrim.Value).Contains("string Trim(params char[] trimChars)");
         await Assert.That(firstTrim.Value).Contains("Returns: `string`");
@@ -514,7 +514,7 @@ public sealed class DocumentAnalyzerTests
         await Assert.That(analysis.Diagnostics.Any(diagnostic => diagnostic.Severity == 1)).IsFalse();
         await Assert.That(assignment.Value).Contains("$inc: string");
         await Assert.That(returnedValue.Value).Contains("$inc: string");
-        await Assert.That(function.Value).Contains("function Get-IncludePath([string]$Line): string");
+        await Assert.That(function.Value).Contains("function Get-IncludePath($Line: string): string");
     }
 
     [Test]

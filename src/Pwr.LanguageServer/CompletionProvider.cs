@@ -113,12 +113,18 @@ internal static class CompletionProvider
                 var variableMarker = declaration.LastIndexOf('$');
                 if (variableMarker >= 0 && variableMarker + 1 < declaration.Length)
                 {
-                    var name = declaration[(variableMarker + 1)..].Trim();
-                    var type = declaration[..variableMarker].Trim();
+                    var nameAndType = declaration[(variableMarker + 1)..].Trim();
+                    var typeSeparator = nameAndType.IndexOf(':');
+                    var name = typeSeparator < 0
+                        ? nameAndType
+                        : nameAndType[..typeSeparator].Trim();
+                    var type = typeSeparator < 0
+                        ? declaration[..variableMarker].Trim().Trim('[', ']')
+                        : nameAndType[(typeSeparator + 1)..].Trim();
                     yield return new LspCompletionItem(
                         $"-{name}",
                         Kind: 5,
-                        Detail: string.IsNullOrEmpty(type) ? "Function parameter" : $"{type}${name}",
+                        Detail: string.IsNullOrEmpty(type) ? "Function parameter" : $"${name}: {type}",
                         Documentation: $"Parameter of `{signature}`.");
                 }
 

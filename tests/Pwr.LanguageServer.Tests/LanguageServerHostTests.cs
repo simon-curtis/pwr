@@ -227,7 +227,7 @@ public sealed class LanguageServerHostTests
         await Assert.That(labels).IsEquivalentTo(["-Batches", "-Lines", "-Sb", "-Vars"]);
         var vars = completions.EnumerateArray().Single(item =>
             item.GetProperty("label").GetString() == "-Vars");
-        await Assert.That(vars.GetProperty("detail").GetString()).IsEqualTo("[hashtable]$Vars");
+        await Assert.That(vars.GetProperty("detail").GetString()).IsEqualTo("$Vars: hashtable");
         foreach (var message in messages)
         {
             message.Dispose();

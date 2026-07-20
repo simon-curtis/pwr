@@ -121,7 +121,7 @@ internal static class PowerShellFunctionAnalyzer
             var key = CreateParameterKey(functionName, parameter.Name[1..]);
             variables[parameter.Name] = inferredParameterTypes.GetValueOrDefault(key, parameter.Type);
             definitions[parameter.Name] = parameter.DeclarationSpan;
-            parameterDisplay.Add($"[{parameter.Type.Name}]{parameter.Name}");
+            parameterDisplay.Add($"{parameter.Name}: {parameter.Type.Name}");
             parameterDescriptions.TryGetValue(parameter.Name[1..], out var description);
             parameters.Add(new FunctionParameter(
                 parameter.Name[1..],

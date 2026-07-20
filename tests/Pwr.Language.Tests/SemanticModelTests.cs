@@ -303,6 +303,26 @@ public sealed class SemanticModelTests
     }
 
     [Test]
+    public async Task FunctionSignature_UsesNameFirstParameterTypes()
+    {
+        const string source = """
+            function Invoke-SqlFile {
+                param([string]$Server, [string]$Path, [hashtable]$Audit)
+            }
+            """;
+        using var compilation = Compilation.CreateScript(source);
+
+        var model = compilation.GetSemanticModel();
+        var function = model.Occurrences.Single(occurrence =>
+            occurrence.Symbol.Kind == SemanticSymbolKind.Function &&
+            occurrence.Role == SemanticOccurrenceRole.Declaration).Symbol;
+
+        await Assert.That(compilation.GetDiagnostics(model)).IsEmpty();
+        await Assert.That(function.Signature).IsEqualTo(
+            "Invoke-SqlFile($Server: string, $Path: string, $Audit: hashtable): void");
+    }
+
+    [Test]
     public async Task FunctionOutput_ImplicitSuccessOutputAndMixedTypesAreInferred()
     {
         const string source = """
