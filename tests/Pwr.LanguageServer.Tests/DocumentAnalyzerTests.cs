@@ -1215,6 +1215,23 @@ public sealed class DocumentAnalyzerTests
     }
 
     [Test]
+    public async Task AnalyzeDocument_BuiltInCommandHoverSelectsMatchingParameterSet()
+    {
+        const string text = "Get-Content -LiteralPath ./file\nGet-Content -Path ./file";
+        var analysis = DocumentAnalyzer.AnalyzeDocument("file:///test.ps1", text);
+
+        var literalPathHover = analysis.GetHover(new LspPosition(0, 3)) ??
+            throw new InvalidOperationException("LiteralPath command hover was not produced.");
+        var pathHover = analysis.GetHover(new LspPosition(1, 3)) ??
+            throw new InvalidOperationException("Path command hover was not produced.");
+
+        await Assert.That(literalPathHover.Value).Contains("Get-Content -LiteralPath <string[]>");
+        await Assert.That(literalPathHover.Value).DoesNotContain("Get-Content [-Path] <string[]>");
+        await Assert.That(pathHover.Value).Contains("Get-Content [-Path] <string[]>");
+        await Assert.That(pathHover.Value).DoesNotContain("Get-Content -LiteralPath <string[]>");
+    }
+
+    [Test]
     public async Task AnalyzeDocument_GeneratedCatalogCoversCommandsBeyondRichOverrides()
     {
         const string text = "Test-Path ./file\nGet-FileHash ./file";

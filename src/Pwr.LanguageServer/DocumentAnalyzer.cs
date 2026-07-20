@@ -867,7 +867,12 @@ public static class DocumentAnalyzer
             {
                 if (!compilerCommandStarts.Contains(span.Start))
                 {
-                    occurrences.Add(CreateCommandOccurrence(token, span, command, source));
+                    occurrences.Add(CreateCommandOccurrence(
+                        token,
+                        span,
+                        command,
+                        source,
+                        GetNamedArguments(text, span.End, FindCommandEnd(text, span.End))));
                 }
 
                 AddBuiltInCommandParameterOccurrences(source, text, span.End, command, occurrences);
@@ -882,7 +887,8 @@ public static class DocumentAnalyzer
         string name,
         TextSpan span,
         BuiltInCommandDefinition command,
-        SourceText source)
+        SourceText source,
+        IReadOnlyList<string>? arguments = null)
     {
         var start = source.GetLspPosition(span.Start);
         var end = source.GetLspPosition(span.End);
@@ -895,7 +901,53 @@ public static class DocumentAnalyzer
             command.Synopsis,
             command.Kind,
             command.Module,
-            command.Syntax);
+            arguments is null ? command.Syntax : BuiltInCommandCatalog.SelectSyntax(command, arguments));
+    }
+
+    private static List<string> GetNamedArguments(ReadOnlySpan<byte> text, int start, int end)
+    {
+        var arguments = new List<string>();
+        var inSingleQuotedString = false;
+        var inDoubleQuotedString = false;
+        for (var position = start; position < end; position++)
+        {
+            var current = text[position];
+            if (current == (byte)'`' && !inSingleQuotedString)
+            {
+                position++;
+                continue;
+            }
+
+            if (!inDoubleQuotedString && current == (byte)'\'')
+            {
+                inSingleQuotedString = !inSingleQuotedString;
+                continue;
+            }
+
+            if (!inSingleQuotedString && current == (byte)'"')
+            {
+                inDoubleQuotedString = !inDoubleQuotedString;
+                continue;
+            }
+
+            if (inSingleQuotedString || inDoubleQuotedString || current != (byte)'-')
+            {
+                continue;
+            }
+
+            var argumentStart = position++;
+            while (position < end && (char.IsLetterOrDigit((char)text[position]) || text[position] == (byte)'_'))
+            {
+                position++;
+            }
+
+            if (position > argumentStart + 1)
+            {
+                arguments.Add(System.Text.Encoding.UTF8.GetString(text[argumentStart..position]));
+            }
+        }
+
+        return arguments;
     }
 
     private static void AddBuiltInCommandParameterOccurrences(

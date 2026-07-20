@@ -110,6 +110,38 @@ internal static class BuiltInCommandCatalog
 
     public static IEnumerable<BuiltInCommandDefinition> Definitions => Commands.Values;
 
+    public static string SelectSyntax(BuiltInCommandDefinition command, IReadOnlyList<string> arguments)
+    {
+        var parameterSets = SplitParameterSets(command.Name, command.Syntax);
+        if (parameterSets.Count == 1)
+        {
+            return command.Syntax;
+        }
+
+        foreach (var argument in arguments)
+        {
+            if (argument.Length < 2 || argument[0] != '-')
+            {
+                continue;
+            }
+
+            var matchingSets = parameterSets
+                .Where(parameterSet => ContainsParameter(parameterSet, argument))
+                .ToList();
+            if (matchingSets.Count == 1)
+            {
+                return matchingSets[0];
+            }
+
+            if (matchingSets.Count > 1)
+            {
+                parameterSets = matchingSets;
+            }
+        }
+
+        return parameterSets[0];
+    }
+
     private static FrozenDictionary<string, BuiltInCommandDefinition> CreateCommands()
     {
         var commands = new Dictionary<string, BuiltInCommandDefinition>(StringComparer.OrdinalIgnoreCase);
@@ -132,6 +164,49 @@ internal static class BuiltInCommandCatalog
         }
 
         return commands.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static List<string> SplitParameterSets(string commandName, string syntax)
+    {
+        var separator = $" {commandName} ";
+        var parameterSets = new List<string>();
+        var start = 0;
+        while (true)
+        {
+            var separatorIndex = syntax.IndexOf(separator, start, StringComparison.OrdinalIgnoreCase);
+            if (separatorIndex < 0)
+            {
+                parameterSets.Add(syntax[start..]);
+                return parameterSets;
+            }
+
+            parameterSets.Add(syntax[start..separatorIndex]);
+            start = separatorIndex + 1;
+        }
+    }
+
+    private static bool ContainsParameter(string syntax, string argument)
+    {
+        var parameterName = argument.AsSpan(1);
+        var searchStart = 0;
+        while ((searchStart = syntax.IndexOf('-', searchStart)) >= 0)
+        {
+            var nameStart = searchStart + 1;
+            var nameEnd = nameStart;
+            while (nameEnd < syntax.Length && (char.IsLetterOrDigit(syntax[nameEnd]) || syntax[nameEnd] == '_'))
+            {
+                nameEnd++;
+            }
+
+            if (syntax.AsSpan(nameStart, nameEnd - nameStart).Equals(parameterName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            searchStart = nameEnd;
+        }
+
+        return false;
     }
 
     private static BuiltInCommandDefinition Command(

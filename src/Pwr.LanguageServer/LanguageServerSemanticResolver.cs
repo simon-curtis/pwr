@@ -68,7 +68,7 @@ internal sealed class LanguageServerSemanticResolver : ISemanticResolver
             displayType,
             command.Synopsis,
             command.Module,
-            command.Syntax,
+            BuiltInCommandCatalog.SelectSyntax(command, arguments),
             DisplayKind: command.Kind);
         return true;
     }
