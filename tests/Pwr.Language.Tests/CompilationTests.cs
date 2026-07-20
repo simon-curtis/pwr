@@ -210,6 +210,68 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_MutualTailRecursionTrampolinesBetweenBytecodeFunctions()
+    {
+        const string source = """
+            function Test-Even([int]$remaining) {
+                if ($remaining -le 0) { return $true }
+                $next = $remaining - 1
+                return Test-Odd -State 7 -Remaining $next
+            }
+            function Test-Odd([int]$remaining, [int]$state) {
+                if ($remaining -le 0) { return $false }
+                $next = $remaining - 1
+                $observed = $state
+                return Test-Even -Remaining $next
+            }
+            Test-Even 100000
+            """;
+
+        using var compilation = Compilation.CreateScript(source);
+        var compiled = compilation.CompileBytecode();
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        var result = compiled.Script!.Evaluate();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+
+        await Assert.That(compiled.Succeeded).IsTrue();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That((bool)result.Value!).IsTrue();
+        await Assert.That(allocated).IsLessThan(1_000_000L);
+    }
+
+    [Test]
+    public async Task Evaluate_TailCallTransitionObservesCancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var session = new EvaluationSession { CancellationToken = cancellation.Token };
+        session.RegisterCommand("Stop-Run", _ =>
+        {
+            cancellation.Cancel();
+            return CommandResult.FromOutput(0L);
+        }, TypeSymbol.Int);
+        const string source = """
+            function Invoke-Tail([int]$remaining) {
+                if ($remaining -le 0) { return 0 }
+                $next = Stop-Run
+                return Invoke-Tail $next
+            }
+            Invoke-Tail 1
+            """;
+        var wasCanceled = false;
+
+        try
+        {
+            _ = Compilation.CreateScript(source).Evaluate(session);
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        await Assert.That(wasCanceled).IsTrue();
+    }
+
+    [Test]
     public async Task Evaluate_BytecodeLoopsPatchBreakAndContinueTargets()
     {
         const string source = """

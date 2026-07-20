@@ -11,6 +11,8 @@ internal sealed class VirtualMachine
     private readonly VmValue[] _globals;
     private readonly List<object?> _successOutput = [];
     private readonly NumericInterpreterProgram? _numericProgram;
+    private readonly int _maximumLocalCount;
+    private readonly int _maximumInstructionCount;
 
     public IReadOnlyList<object?> SuccessOutput => _successOutput;
 
@@ -22,6 +24,14 @@ internal sealed class VirtualMachine
         _program = program;
         _session = session;
         _numericProgram = numericProgram;
+        _maximumLocalCount = program.Functions.Count == 0
+            ? program.EntryPoint.LocalCount
+            : Math.Max(program.EntryPoint.LocalCount, program.Functions.Values.Max(item => item.LocalCount));
+        _maximumInstructionCount = program.Functions.Count == 0
+            ? program.EntryPoint.Instructions.Length
+            : Math.Max(
+                program.EntryPoint.Instructions.Length,
+                program.Functions.Values.Max(item => item.Instructions.Length));
         _globals = new VmValue[program.Globals.Count];
         for (var index = 0; index < _globals.Length; index++)
         {
@@ -53,10 +63,10 @@ internal sealed class VirtualMachine
         IReadOnlyList<string?> parameterNames,
         bool isEntryPoint = false)
     {
-        var locals = new VmValue[function.LocalCount];
+        var locals = new VmValue[_maximumLocalCount];
         BindArguments(function, locals, arguments, parameterNames);
         var instructions = function.Instructions;
-        var stack = new VmStack(Math.Max(instructions.Length, 8));
+        var stack = new VmStack(Math.Max(_maximumInstructionCount, 8));
         var result = VmValue.Null;
         var instructionPointer = 0;
         var cancellationToken = _session.CancellationToken;
@@ -157,9 +167,16 @@ internal sealed class VirtualMachine
                     break;
                 case OpCode.TailCall:
                     var tailCallSite = (CallSite)instruction.Data!;
+                    if (!_program.Functions.TryGetValue(tailCallSite.Name, out var tailFunction))
+                    {
+                        throw new InvalidOperationException(
+                            $"Tail-call target '{tailCallSite.Name}' is not part of the current bytecode program.");
+                    }
                     stack.RebindTailArguments(
-                        function, locals, tailCallSite.ParameterNames, tailCallSite.ArgumentCount);
+                        tailFunction, locals, tailCallSite.ParameterNames, tailCallSite.ArgumentCount);
                     cancellationToken.ThrowIfCancellationRequested();
+                    function = tailFunction;
+                    instructions = function.Instructions;
                     instructionPointer = 0;
                     break;
                 case OpCode.CallStream:

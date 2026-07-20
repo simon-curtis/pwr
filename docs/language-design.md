@@ -52,13 +52,16 @@ Source passes through five explicit layers:
 Bytecode separates source-oriented semantics from execution. Instructions use
 runtime operator IDs rather than syntax kinds; function parameters and locals
 are numeric frame slots, while script variables and functions live in the
-session. Direct self-recursion in return position lowers to a tail-call
+session. Calls to same-program functions in return position lower to a tail-call
 instruction. The VM evaluates the new arguments before clearing locals, binds
-positional or named arguments directly from its value stack, and jumps to the
-same function entry without allocating another call frame. Non-tail and mutual
-recursion retain normal independent frames. A session is also an environment
-resolver, so later REPL compilations can bind calls to functions declared by
-earlier submissions.
+positional or named arguments directly from its value stack, switches to the
+target function's instruction body and jumps to its entry without allocating
+another call frame. A frame reserves the largest same-program local and operand
+capacity, allowing direct and mutual tail recursion across different layouts.
+Non-tail calls and tail-position calls to functions from earlier submissions
+retain normal independent frames. A session is also an environment resolver,
+so later REPL compilations can bind calls to functions declared by earlier
+submissions.
 
 The session owns command dispatch. It resolves compiled functions,
 host-registered intrinsic commands, and native executables on `PATH`. A command

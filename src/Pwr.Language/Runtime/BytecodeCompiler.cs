@@ -14,18 +14,22 @@ internal sealed class BytecodeCompiler
     private readonly List<VariableOperand> _globals;
     private readonly bool _functionMode;
     private readonly SemanticSymbol? _functionSymbol;
+    private readonly IReadOnlySet<SemanticSymbol> _tailCallableFunctions;
     private int _localCount;
 
     private BytecodeCompiler(
         Dictionary<string, int>? globalSlots = null,
         List<VariableOperand>? globals = null,
         bool functionMode = false,
-        SemanticSymbol? functionSymbol = null)
+        SemanticSymbol? functionSymbol = null,
+        IReadOnlySet<SemanticSymbol>? tailCallableFunctions = null)
     {
         _globalSlots = globalSlots ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         _globals = globals ?? [];
         _functionMode = functionMode;
         _functionSymbol = functionSymbol;
+        _tailCallableFunctions = tailCallableFunctions ?? new HashSet<SemanticSymbol>(
+            ReferenceEqualityComparer.Instance);
     }
 
     public static bool TryCompile(BoundProgram program, out BytecodeProgram? bytecode, out string? reason)
@@ -35,7 +39,10 @@ internal sealed class BytecodeCompiler
             var functions = new Dictionary<string, BytecodeFunction>(StringComparer.OrdinalIgnoreCase);
             var globalSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var globals = new List<VariableOperand>();
-            foreach (var declaration in program.Statements.OfType<BoundFunctionDeclaration>())
+            var declarations = program.Statements.OfType<BoundFunctionDeclaration>().ToArray();
+            var tailCallableFunctions = declarations.Select(declaration => declaration.Function)
+                .ToHashSet<SemanticSymbol>(ReferenceEqualityComparer.Instance);
+            foreach (var declaration in declarations)
             {
                 if (declaration.ParameterMetadata.Any(parameter => parameter.DefaultValue is not null))
                 {
@@ -46,7 +53,8 @@ internal sealed class BytecodeCompiler
                     globalSlots,
                     globals,
                     functionMode: true,
-                    functionSymbol: declaration.Function);
+                    functionSymbol: declaration.Function,
+                    tailCallableFunctions: tailCallableFunctions);
                 for (var index = 0; index < declaration.Parameters.Count; index++)
                 {
                     functionCompiler._locals.Add(declaration.Parameters[index], index);
@@ -141,7 +149,7 @@ internal sealed class BytecodeCompiler
                 CurrentLoop(continueStatement.Label).ContinueJumps.Add(Emit(OpCode.Jump));
                 return;
             case BoundReturnStatement returnStatement:
-                if (returnStatement.Expression is BoundCallExpression call && IsSelfCall(call))
+                if (returnStatement.Expression is BoundCallExpression call && IsTailCall(call))
                 {
                     CompileCall(call, tailCall: true);
                     return;
@@ -351,8 +359,10 @@ internal sealed class BytecodeCompiler
         }
     }
 
-    private bool IsSelfCall(BoundCallExpression call) =>
-        ReferenceEquals(call.Function, _functionSymbol);
+    private bool IsTailCall(BoundCallExpression call) =>
+        _functionSymbol is not null &&
+        call.Function is not null &&
+        _tailCallableFunctions.Contains(call.Function);
 
     private void CompileCall(
         BoundCallExpression call,
