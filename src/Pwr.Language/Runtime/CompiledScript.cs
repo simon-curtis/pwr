@@ -1,0 +1,63 @@
+using Pwr.Language.Diagnostics;
+
+namespace Pwr.Language.Runtime;
+
+/// <summary>A reusable bytecode program that can execute against persistent session state.</summary>
+public sealed class CompiledScript
+{
+    private readonly BytecodeProgram _program;
+    private readonly Func<long[], long>? _numericEntryPoint;
+
+    internal CompiledScript(BytecodeProgram program)
+    {
+        _program = program;
+        NumericJitCompiler.TryCompile(program, out _numericEntryPoint);
+    }
+
+    /// <summary>Executes the already-lowered program without parsing, analysis, or binding.</summary>
+    public EvaluationResult Evaluate(EvaluationSession? session = null)
+    {
+        session ??= new EvaluationSession();
+        var errorStart = session.ErrorCount;
+        if (_numericEntryPoint is not null && !session.CancellationToken.CanBeCanceled)
+        {
+            var globals = new long[_program.Globals.Count];
+            for (var index = 0; index < globals.Length; index++)
+            {
+                globals[index] = Convert.ToInt64(
+                    session.GetVariable(_program.Globals[index].Name) ?? 0L,
+                    System.Globalization.CultureInfo.InvariantCulture);
+            }
+            var value = _numericEntryPoint(globals);
+            for (var index = 0; index < globals.Length; index++)
+            {
+                var metadata = _program.Globals[index];
+                session.SetVariable(
+                    metadata.Name, globals[index], metadata.Type, metadata.IsExplicitlyTyped);
+            }
+            return new EvaluationResult(
+                value,
+                [],
+                ExecutionEngine.TieredJit,
+                session.GetErrorsSince(errorStart),
+                [value]);
+        }
+        var virtualMachine = new VirtualMachine(_program, session);
+        var interpretedValue = virtualMachine.Execute();
+        return new EvaluationResult(
+            interpretedValue,
+            [],
+            ExecutionEngine.Bytecode,
+            session.GetErrorsSince(errorStart),
+            virtualMachine.SuccessOutput);
+    }
+}
+
+/// <summary>The result of attempting to lower a compilation completely to bytecode.</summary>
+public sealed record BytecodeCompilationResult(
+    CompiledScript? Script,
+    IReadOnlyList<Diagnostic> Diagnostics,
+    string? UnsupportedFeature)
+{
+    public bool Succeeded => Script is not null && Diagnostics.Count == 0;
+}

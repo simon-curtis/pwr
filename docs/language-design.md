@@ -45,7 +45,42 @@ Source passes through five explicit layers:
    errors. Trivia preservation will be added with the compact green tree.
 3. `Semantics/Analysis` owns language-mode, flow, and compatibility rules.
 4. `Binding` resolves names and types into a compact executable bound tree.
-5. `Runtime` interprets the bound tree against an evaluation session.
+5. `Runtime` lowers supported bound nodes to compact bytecode and executes them
+   in frames against a persistent evaluation session. During the bytecode
+   transition, constructs without an opcode lowering use the tree interpreter.
+
+Bytecode separates source-oriented semantics from execution. Instructions use
+runtime operator IDs rather than syntax kinds; function parameters and locals
+are numeric frame slots, while script variables and functions live in the
+session. A session is also an environment resolver, so later REPL compilations
+can bind calls to functions declared by earlier submissions.
+
+The session owns command dispatch. It resolves compiled functions,
+host-registered intrinsic commands, and native executables on `PATH`. A command
+receives ordinary arguments plus lazy pipeline input and returns an enumerable
+success stream separately from error output. Intermediate bytecode operations
+preserve that laziness; only the final evaluation boundary materializes values.
+Registered commands may publish typed parameter metadata. The compiler binds
+declared positional parameters, case-insensitive named parameters and unique
+name prefixes, and switch presence; invalid invocations are diagnostics and do
+not reach the handler. The handler receives the supplied values in source order
+and as a case-insensitive bound-parameter map. Parameters whose position is
+`-1` are named-only. Native commands deliberately retain their unmodified raw
+argument vector.
+Native stdout and stderr map to the two outputs, and native completion updates
+`$LASTEXITCODE`. Native stdout is pulled one line at a time while stdin is
+written concurrently. Disposing an incompletely consumed native stream stops
+its process tree. The session cancellation token is checked at command
+boundaries and loop back-edges; cancelling a native wait also terminates its
+process tree. A future asynchronous pipeline tier must add bounded
+backpressure while preserving this command boundary. Modules, providers, and
+other host services can extend the same session contract without becoming
+parser or semantic-model special cases.
+
+The portable VM uses an unboxed tagged value stack and indexed globals. A
+compile-once numeric tier can translate compatible bytecode to CLR IL; this is
+an execution optimization over the same lowered program, not a second language
+or semantic pipeline.
 
 `Compilation.GetSemanticModel()` exposes the recoverable, source-oriented
 result of semantic analysis. It records flow-sensitive types, symbols,

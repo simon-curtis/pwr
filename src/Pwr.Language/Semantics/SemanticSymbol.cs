@@ -23,7 +23,8 @@ public sealed class SemanticSymbol(
     string? signature = null,
     Func<string?>? descriptionProvider = null,
     string? displayKind = null,
-    IReadOnlyList<SemanticSymbol>? parameters = null)
+    IReadOnlyList<SemanticSymbol>? parameters = null,
+    int? position = null)
 {
     public string Name { get; } = name;
 
@@ -46,6 +47,8 @@ public sealed class SemanticSymbol(
     public string? DisplayKind { get; } = displayKind;
 
     public IReadOnlyList<SemanticSymbol> Parameters { get; } = parameters ?? [];
+
+    public int? Position { get; } = position;
 }
 
 public sealed record SemanticSymbolDefinition(
@@ -57,4 +60,5 @@ public sealed record SemanticSymbolDefinition(
     string? Module = null,
     string? Signature = null,
     Func<string?>? DescriptionProvider = null,
-    string? DisplayKind = null);
+    string? DisplayKind = null,
+    IReadOnlyList<SemanticSymbol>? Parameters = null);

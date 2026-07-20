@@ -163,6 +163,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         object? result = null;
         while (loop.Condition is null || IsTrue(EvaluateExpression(loop.Condition)))
         {
+            session.CancellationToken.ThrowIfCancellationRequested();
             try { result = EvaluateStatement(loop.Body); }
             catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label)) { }
             catch (BreakSignal signal) when (MatchesLabel(signal.Label, label)) { break; }
@@ -176,6 +177,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         object? result = null;
         while (IsTrue(EvaluateExpression(loop.Condition)))
         {
+            session.CancellationToken.ThrowIfCancellationRequested();
             try { result = EvaluateStatement(loop.Body); }
             catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label)) { continue; }
             catch (BreakSignal signal) when (MatchesLabel(signal.Label, label)) { break; }
@@ -189,6 +191,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         if (EvaluateExpression(loop.Collection) is not System.Collections.IEnumerable values) return null;
         foreach (var value in values)
         {
+            session.CancellationToken.ThrowIfCancellationRequested();
             session.Variables[loop.Variable.Name] = new(loop.Variable.Type, false, value);
             try { result = EvaluateStatement(loop.Body); }
             catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label)) { continue; }
@@ -202,6 +205,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         object? result = null;
         do
         {
+            session.CancellationToken.ThrowIfCancellationRequested();
             try { result = EvaluateStatement(loop.Body); }
             catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label)) { }
             catch (BreakSignal signal) when (MatchesLabel(signal.Label, label)) { break; }
@@ -290,8 +294,14 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
 
     private object? EvaluatePipeline(BoundPipelineExpression expression)
     {
-        object? result = null;
-        foreach (var element in expression.Elements) result = EvaluateExpression(element);
+        if (expression.Elements.Count == 0) return null;
+        var result = EvaluateExpression(expression.Elements[0]);
+        for (var index = 1; index < expression.Elements.Count; index++)
+        {
+            result = expression.Elements[index] is BoundCallExpression call
+                ? EvaluateCall(call, EnumeratePipelineInput(result))
+                : EvaluateExpression(expression.Elements[index]);
+        }
         return result;
     }
 
@@ -321,13 +331,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         return value;
     }
 
-    private object? EvaluateCall(BoundCallExpression expression)
-    {
-        if (!_functions.TryGetValue(expression.Name, out var function))
-        {
-            return null;
-        }
+    private object? EvaluateCall(BoundCallExpression expression) => EvaluateCall(expression, []);
 
+    private object? EvaluateCall(BoundCallExpression expression, object?[] pipelineInput)
+    {
         var arguments = expression.ParameterArguments.Count == 0
             ? expression.Arguments.Select(EvaluateExpression).ToArray()
             : [];
@@ -335,6 +342,30 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             argument => argument.Parameter.Name,
             argument => EvaluateExpression(argument.Value),
             StringComparer.OrdinalIgnoreCase);
+        if (!_functions.TryGetValue(expression.Name, out var function))
+        {
+            var commandArguments = expression.ParameterArguments.Count == 0
+                ? arguments
+                : expression.ParameterArguments.Select(argument =>
+                    parameterValues[argument.Parameter.Name]).ToArray();
+            var parameterNames = expression.ParameterArguments.Count == 0
+                ? Enumerable.Repeat<string?>(null, commandArguments.Length).ToArray()
+                : expression.ParameterArguments.Select(argument =>
+                    (string?)argument.Parameter.Name).ToArray();
+            return session.TryInvokeCommand(
+                expression.Name,
+                commandArguments,
+                parameterNames,
+                pipelineInput,
+                hasPipelineInput: pipelineInput.Length != 0,
+                out var commandResult)
+                ? CollapseOutput(commandResult.Output)
+                : null;
+        }
+        if (pipelineInput.Length != 0 && expression.ParameterArguments.Count == 0)
+        {
+            arguments = [.. pipelineInput, .. arguments];
+        }
         var saved = new Dictionary<string, VariableState?>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < function.Parameters.Count; index++)
         {
@@ -380,6 +411,25 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 }
             }
         }
+    }
+
+    private static object?[] EnumeratePipelineInput(object? value) => value switch
+    {
+        null => [],
+        string => [value],
+        System.Collections.IEnumerable enumerable => enumerable.Cast<object?>().ToArray(),
+        _ => [value],
+    };
+
+    private static object? CollapseOutput(IEnumerable<object?> output)
+    {
+        var values = output as object?[] ?? output.ToArray();
+        return values.Length switch
+        {
+            0 => null,
+            1 => values[0],
+            _ => values,
+        };
     }
 
     private object? EvaluateStatements(IReadOnlyList<BoundStatement> statements)

@@ -1,9 +1,22 @@
 using Pwr.Language.Runtime;
+using Pwr.Language.Semantics;
 
 namespace Pwr.Language.Tests;
 
 public sealed class CompilationTests
 {
+    [Test]
+    public async Task IsCompleteSubmission_DetectsMultiLineParserContinuation()
+    {
+        var incomplete = Compilation.IsCompleteSubmission(
+            Pwr.Language.Text.SourceText.From("if ($true) {\n42"));
+        var complete = Compilation.IsCompleteSubmission(
+            Pwr.Language.Text.SourceText.From("if ($true) {\n42\n}"));
+
+        await Assert.That(incomplete).IsFalse();
+        await Assert.That(complete).IsTrue();
+    }
+
     [Test]
     public async Task Evaluate_FunctionCall_UsesBoundDeclarationAndReturn()
     {
@@ -33,6 +46,7 @@ public sealed class CompilationTests
 
         await Assert.That(result.Diagnostics).Count().IsEqualTo(0);
         await Assert.That(result.Value).IsEqualTo(3L);
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
     }
 
     [Test]
@@ -64,6 +78,7 @@ public sealed class CompilationTests
 
         await Assert.That(result.Diagnostics).Count().IsEqualTo(0);
         await Assert.That(result.Value).IsEqualTo(expected);
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
     }
 
     [Test]
@@ -112,6 +127,381 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_Session_PersistsCompiledFunctionsAcrossCompilations()
+    {
+        var session = new EvaluationSession();
+        var declaration = Compilation.CreateScript("""
+            function Get-Double([int]$value) {
+                $local = $value * 2
+                return $local
+            }
+            """).Evaluate(session);
+        var call = Compilation.CreateScript("Get-Double 21").Evaluate(session);
+
+        await Assert.That(declaration.Diagnostics).IsEmpty();
+        await Assert.That(declaration.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(call.Diagnostics).IsEmpty();
+        await Assert.That(call.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(call.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_BytecodeFunctionLocalsDoNotOverwriteSessionGlobals()
+    {
+        var session = new EvaluationSession();
+        var declaration = Compilation.CreateScript("""
+            $local = 100
+            function Get-Local([int]$value) {
+                $local = $value
+                return $local
+            }
+            """).Evaluate(session);
+        var call = Compilation.CreateScript("Get-Local 42").Evaluate(session);
+        var globalRead = Compilation.CreateScript("$local").Evaluate(session);
+
+        await Assert.That(declaration.Diagnostics).IsEmpty();
+        await Assert.That(call.Value).IsEqualTo(42L);
+        await Assert.That(globalRead.Value).IsEqualTo(100L);
+    }
+
+    [Test]
+    public async Task Evaluate_BytecodeFunctionsUseIndependentRecursiveFrames()
+    {
+        const string source = """
+            function Get-Sum([int]$value) {
+                if ($value -le 0) { return 0 }
+                $next = $value - 1
+                return $value + (Get-Sum $next)
+            }
+            Get-Sum 9
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(45L);
+    }
+
+    [Test]
+    public async Task Evaluate_BytecodeLoopsPatchBreakAndContinueTargets()
+    {
+        const string source = """
+            $result = 0
+            for ($i = 0; $i -lt 6; $i++) {
+                if ($i -eq 2) { continue }
+                if ($i -eq 5) { break }
+                $result += $i
+            }
+            do { $result++ } until ($result -ge 9)
+            $result
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(9L);
+    }
+
+    [Test]
+    public async Task CompileBytecode_ReusesLoweredProgramAcrossExecutions()
+    {
+        using var compilation = Compilation.CreateScript("$counter = 40 + 2\n$counter");
+        var compiled = compilation.CompileBytecode();
+        var session = new EvaluationSession();
+
+        var first = compiled.Script!.Evaluate(session);
+        var second = compiled.Script.Evaluate(session);
+
+        await Assert.That(compiled.Succeeded).IsTrue();
+        await Assert.That(first.Engine).IsEqualTo(ExecutionEngine.TieredJit);
+        await Assert.That(first.Value).IsEqualTo(42L);
+        await Assert.That(second.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task CompileBytecode_ReportsUnsupportedConstructWithoutSourceError()
+    {
+        using var compilation = Compilation.CreateScript("try { 42 } finally { $done = $true }");
+
+        var compiled = compilation.CompileBytecode();
+
+        await Assert.That(compiled.Succeeded).IsFalse();
+        await Assert.That(compiled.Diagnostics).IsEmpty();
+        await Assert.That(compiled.UnsupportedFeature).Contains("TryStatement");
+    }
+
+    [Test]
+    public async Task Evaluate_IntrinsicCommandProducesSuccessOutputThroughBytecode()
+    {
+        var result = Compilation.CreateScript("Write-Output 42").Evaluate(new EvaluationSession());
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_PreservesEveryTopLevelSuccessOutput()
+    {
+        var result = Compilation.CreateScript("Write-Output 1\nWrite-Output 2")
+            .Evaluate(new EvaluationSession());
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(2L);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)1L, (object?)2L]);
+    }
+
+    [Test]
+    public async Task Evaluate_PipelinePassesEveryInputValueToCommandStage()
+    {
+        var result = Compilation.CreateScript("@(1, 2, 3) | Write-Output")
+            .Evaluate(new EvaluationSession());
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That((object?[])result.Value!).IsEquivalentTo(
+            [(object?)1L, (object?)2L, (object?)3L]);
+    }
+
+    [Test]
+    public async Task Evaluate_SessionCommandCanTransformPipelineInput()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand("Add-Prefix", context => new CommandResult(
+            context.PipelineInput.Select(value => $"item:{value}").Cast<object?>().ToArray(),
+            []), TypeSymbol.StringArray);
+
+        var result = Compilation.CreateScript("@('a', 'b') | Add-Prefix").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That((object?[])result.Value!).IsEquivalentTo(
+            [(object?)"item:a", (object?)"item:b"]);
+    }
+
+    [Test]
+    public async Task Evaluate_NonTerminatingCommandErrorsUseSeparateErrorOutput()
+    {
+        var result = Compilation.CreateScript("Write-Error 'failed'")
+            .Evaluate(new EvaluationSession());
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.ErrorOutput).IsEquivalentTo(["failed"]);
+    }
+
+    [Test]
+    public async Task Evaluate_PipelineDoesNotMaterializeUpstreamBeforeNextStage()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand("Get-Lazy", _ => new CommandResult(GetLazyValues(), []));
+        session.RegisterCommand("Select-First", context => new CommandResult(
+            context.PipelineInput.Take(1), []));
+
+        var result = Compilation.CreateScript("Get-Lazy | Select-First").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(1L);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)1L]);
+    }
+
+    [Test]
+    public async Task Evaluate_BytecodeLoopObservesSessionCancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var session = new EvaluationSession { CancellationToken = cancellation.Token };
+        var wasCanceled = false;
+
+        try
+        {
+            _ = Compilation.CreateScript("$value = 0\nwhile ($true) { $value++ }").Evaluate(session);
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        await Assert.That(wasCanceled).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterFallbackObservesSessionCancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var session = new EvaluationSession { CancellationToken = cancellation.Token };
+        var wasCanceled = false;
+
+        try
+        {
+            _ = Compilation.CreateScript("""
+                $value = 0
+                try { while ($true) { $value++ } } finally { $finished = $true }
+                """).Evaluate(session);
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        await Assert.That(wasCanceled).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_NativeCommandStreamsOutputAndPublishesExitCode()
+    {
+        var session = new EvaluationSession();
+
+        var result = Compilation.CreateScript("dotnet --version\n$LASTEXITCODE").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(0L);
+        await Assert.That(result.Output).Count().IsEqualTo(2);
+        await Assert.That(result.Output[0]).IsTypeOf<string>();
+        await Assert.That(result.Output[1]).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task Evaluate_DownstreamEarlyStopDisposesNativeProducer()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand("Select-First", context => new CommandResult(
+            context.PipelineInput.Take(1), []));
+
+        var result = Compilation.CreateScript("dotnet --info | Select-First").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsTypeOf<string>();
+        await Assert.That(((string)result.Value!).Length).IsGreaterThan(0);
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandBindsNamedPrefixAndSwitchParameters()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Invoke-Test",
+            context => CommandResult.FromOutput(
+                $"{context.BoundParameters["$Name"]}:{context.BoundParameters["$Force"]}"),
+            TypeSymbol.String,
+            parameters:
+            [
+                new CommandParameter("Name", TypeSymbol.String, Position: 0),
+                new CommandParameter("Force", TypeSymbol.Switch, Position: 1),
+            ]);
+
+        var result = Compilation.CreateScript("Invoke-Test -Fo -Name value").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("value:True");
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandMapsPositionalParameters()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Get-Greeting",
+            context => CommandResult.FromOutput($"hello {context.BoundParameters["$Name"]}"),
+            TypeSymbol.String,
+            parameters: [new CommandParameter("Name", TypeSymbol.String, Position: 0)]);
+
+        var result = Compilation.CreateScript("Get-Greeting world").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("hello world");
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandReportsUnknownAndMissingParameters()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Get-Greeting",
+            _ => CommandResult.FromOutput("unused"),
+            parameters: [new CommandParameter("Name", TypeSymbol.String, Position: 0)]);
+
+        var unknown = Compilation.CreateScript("Get-Greeting -Missing value").Evaluate(session);
+        var missing = Compilation.CreateScript("Get-Greeting -Name").Evaluate(session);
+
+        await Assert.That(unknown.Succeeded).IsFalse();
+        await Assert.That(unknown.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("no parameter named", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(missing.Succeeded).IsFalse();
+        await Assert.That(missing.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("requires an argument", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandRejectsAmbiguousAndNamedOnlyPositionalArguments()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Get-Greeting",
+            _ => CommandResult.FromOutput("unused"),
+            parameters:
+            [
+                new CommandParameter("Name", TypeSymbol.String),
+                new CommandParameter("Number", TypeSymbol.Int),
+            ]);
+
+        var ambiguous = Compilation.CreateScript("Get-Greeting -N value").Evaluate(session);
+        var positional = Compilation.CreateScript("Get-Greeting value").Evaluate(session);
+
+        await Assert.That(ambiguous.Succeeded).IsFalse();
+        await Assert.That(ambiguous.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("ambiguous", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(positional.Succeeded).IsFalse();
+        await Assert.That(positional.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("too many positional", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task RegisterCommand_RejectsDuplicateParameterMetadata()
+    {
+        var session = new EvaluationSession();
+        var duplicateNameRejected = false;
+        var duplicatePositionRejected = false;
+
+        try
+        {
+            session.RegisterCommand("Test-Name", _ => CommandResult.FromOutput(), parameters:
+            [
+                new CommandParameter("Name", TypeSymbol.String),
+                new CommandParameter("name", TypeSymbol.String),
+            ]);
+        }
+        catch (ArgumentException)
+        {
+            duplicateNameRejected = true;
+        }
+
+        try
+        {
+            session.RegisterCommand("Test-Position", _ => CommandResult.FromOutput(), parameters:
+            [
+                new CommandParameter("First", TypeSymbol.String, Position: 0),
+                new CommandParameter("Second", TypeSymbol.String, Position: 0),
+            ]);
+        }
+        catch (ArgumentException)
+        {
+            duplicatePositionRejected = true;
+        }
+
+        await Assert.That(duplicateNameRejected).IsTrue();
+        await Assert.That(duplicatePositionRejected).IsTrue();
+    }
+
+    private static IEnumerable<object?> GetLazyValues()
+    {
+        yield return 1L;
+        throw new InvalidOperationException("The downstream stage should stop after the first value.");
+    }
+
+    [Test]
     public async Task Evaluate_RemainingStructuredControlFlow_ExecutesBoundNodes()
     {
         const string source = """
@@ -127,6 +517,7 @@ public sealed class CompilationTests
 
         await Assert.That(result.Diagnostics).IsEmpty();
         await Assert.That(result.Value).IsEqualTo(42L);
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
     }
 
     [Test]

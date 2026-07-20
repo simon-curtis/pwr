@@ -19,6 +19,11 @@ if (args.Contains("--profile-analysis", StringComparer.Ordinal))
     return AnalysisProbe.Run(args, defaultFixture);
 }
 
+if (args.Contains("--profile-runtime", StringComparer.Ordinal))
+{
+    return RuntimeProbe.Run(args);
+}
+
 var options = Options.Parse(args, defaultFixture);
 if (!File.Exists(options.ScriptPath))
 {

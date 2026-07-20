@@ -1144,6 +1144,16 @@ internal sealed class Parser : IDisposable
 
     private ExpressionSyntax ParseCommandArgument()
     {
+        if (Current.Kind == SyntaxKind.MinusMinusToken && Peek(1).Kind == SyntaxKind.IdentifierToken)
+        {
+            var start = NextToken().Span.Start;
+            var name = NextToken();
+            return new NameExpressionSyntax(new SyntaxToken(
+                SyntaxKind.IdentifierToken,
+                _source,
+                TextSpan.FromBounds(start, name.Span.End)));
+        }
+
         if (Current.Kind == SyntaxKind.IdentifierToken)
         {
             var first = NextToken();
@@ -1253,7 +1263,8 @@ internal sealed class Parser : IDisposable
     }
 
     private static bool CanStartCommandArgument(SyntaxKind kind) => kind is
-        SyntaxKind.IdentifierToken or SyntaxKind.ParameterToken or SyntaxKind.VariableToken or SyntaxKind.StringToken or
+        SyntaxKind.IdentifierToken or SyntaxKind.ParameterToken or SyntaxKind.MinusMinusToken or
+        SyntaxKind.VariableToken or SyntaxKind.StringToken or
         SyntaxKind.NumberToken or SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword or
         SyntaxKind.NullKeyword or SyntaxKind.OpenParenthesisToken or SyntaxKind.AtParenthesisToken or
         SyntaxKind.AtBraceToken or SyntaxKind.OpenBraceToken;

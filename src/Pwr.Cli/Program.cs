@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Pwr.Language;
 using Pwr.Language.Diagnostics;
 using Pwr.Language.Linting;
@@ -106,16 +107,47 @@ static int Parse(SourceText source, LanguageOptions options)
 static int RunRepl(LanguageOptions options)
 {
     var session = new EvaluationSession();
+    var submission = new StringBuilder();
     while (true)
     {
-        Console.Write("pwr> ");
+        Console.Write(submission.Length == 0 ? "pwr> " : ">> ");
         var line = Console.ReadLine();
         if (line is null)
         {
+            if (submission.Length != 0)
+            {
+                Evaluate(SourceText.From(submission.ToString()), options, session);
+            }
             return 0;
         }
 
-        Evaluate(SourceText.From(line), options, session);
+        if (submission.Length != 0) submission.AppendLine();
+        submission.Append(line);
+        var source = SourceText.From(submission.ToString());
+        if (!Compilation.IsCompleteSubmission(source, options)) continue;
+
+        using var cancellation = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancelHandler = (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            cancellation.Cancel();
+        };
+        Console.CancelKeyPress += cancelHandler;
+        session.CancellationToken = cancellation.Token;
+        try
+        {
+            Evaluate(source, options, session);
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("^C");
+        }
+        finally
+        {
+            session.CancellationToken = CancellationToken.None;
+            Console.CancelKeyPress -= cancelHandler;
+        }
+        submission.Clear();
     }
 }
 
@@ -133,12 +165,29 @@ static int Evaluate(SourceText source, LanguageOptions options, EvaluationSessio
         return 1;
     }
 
-    if (result.Value is not null)
+    foreach (var value in result.Output)
     {
-        Console.WriteLine(Convert.ToString(result.Value, CultureInfo.InvariantCulture));
+        if (value is not null) WriteOutput(value);
+    }
+    foreach (var error in result.ErrorOutput)
+    {
+        Console.Error.WriteLine(error);
     }
 
     return 0;
+}
+
+static void WriteOutput(object value)
+{
+    if (value is System.Collections.IEnumerable values and not string and not System.Collections.IDictionary)
+    {
+        foreach (var item in values)
+        {
+            if (item is not null) WriteOutput(item);
+        }
+        return;
+    }
+    Console.WriteLine(Convert.ToString(value, CultureInfo.InvariantCulture));
 }
 
 static void PrintDiagnostic(SourceText source, Diagnostic diagnostic)

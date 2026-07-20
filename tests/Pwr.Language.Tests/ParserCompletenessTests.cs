@@ -7,6 +7,18 @@ namespace Pwr.Language.Tests;
 public sealed class ParserCompletenessTests
 {
     [Test]
+    public async Task Parse_NativeDoubleDashArgumentRemainsOneCommandValue()
+    {
+        using var tree = SyntaxTree.Parse("dotnet --version");
+
+        var statement = (ExpressionStatementSyntax)tree.Root.Statements.Single();
+        var command = (CommandExpressionSyntax)statement.Expression;
+        var argument = (NameExpressionSyntax)command.Arguments.Single();
+        await Assert.That(tree.Diagnostics).IsEmpty();
+        await Assert.That(argument.Identifier.Text).IsEqualTo("--version");
+    }
+
+    [Test]
     public async Task Parse_UsingNamedBlocksTrapAndFunctionVariants_AreFirstClass()
     {
         const string source = """

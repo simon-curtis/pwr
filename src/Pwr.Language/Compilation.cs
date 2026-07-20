@@ -36,14 +36,28 @@ public sealed class Compilation : IDisposable
         return new Compilation(SyntaxTree.Parse(source, effectiveOptions), effectiveOptions);
     }
 
+    /// <summary>
+    /// Returns false when the parser reached the end of the supplied text while
+    /// waiting for a closing token. Interactive hosts use this to collect a
+    /// complete multi-line submission before compiling it.
+    /// </summary>
+    public static bool IsCompleteSubmission(SourceText source, LanguageOptions? options = null)
+    {
+        using var syntaxTree = SyntaxTree.Parse(source, options ?? LanguageOptions.PowerShell);
+        return !syntaxTree.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("Expected ", StringComparison.Ordinal) &&
+            diagnostic.Message.Contains("found EndOfFileToken", StringComparison.Ordinal));
+    }
+
     public EvaluationResult Evaluate(EvaluationSession? session = null)
     {
         session ??= new EvaluationSession();
+        var errorStart = session.ErrorCount;
         var diagnostics = new DiagnosticBag();
         diagnostics.AddRange(SyntaxTree.Diagnostics);
         diagnostics.AddRange(SemanticAnalyzer.Analyze(SyntaxTree, Options));
 
-        var semanticModel = GetSemanticModel();
+        var semanticModel = GetSemanticModel(session);
         diagnostics.AddRange(semanticModel.Diagnostics);
         var binder = new Binder(semanticModel, session);
         var program = binder.Bind(SyntaxTree.Root.Statements);
@@ -53,8 +67,47 @@ public sealed class Compilation : IDisposable
             return new EvaluationResult(null, [.. diagnostics]);
         }
 
+        if (BytecodeCompiler.TryCompile(program, out var bytecode, out _))
+        {
+            var virtualMachine = new VirtualMachine(bytecode!, session);
+            var value = virtualMachine.Execute();
+            return new EvaluationResult(
+                value,
+                [],
+                ExecutionEngine.Bytecode,
+                session.GetErrorsSince(errorStart),
+                virtualMachine.SuccessOutput);
+        }
+
         var interpreter = new Interpreter(program, session);
-        return new EvaluationResult(interpreter.Evaluate(), []);
+        return new EvaluationResult(
+            interpreter.Evaluate(), [], ExecutionEngine.TreeInterpreter, session.GetErrorsSince(errorStart));
+    }
+
+    /// <summary>
+    /// Compiles this script once for repeated bytecode execution. Unsupported
+    /// constructs are reported separately from source diagnostics so callers
+    /// can choose whether to use the transitional tree interpreter.
+    /// </summary>
+    public BytecodeCompilationResult CompileBytecode(EvaluationSession? session = null)
+    {
+        session ??= new EvaluationSession();
+        var diagnostics = new DiagnosticBag();
+        diagnostics.AddRange(SyntaxTree.Diagnostics);
+        diagnostics.AddRange(SemanticAnalyzer.Analyze(SyntaxTree, Options));
+        var semanticModel = GetSemanticModel(session);
+        diagnostics.AddRange(semanticModel.Diagnostics);
+        var program = new Binder(semanticModel, session).Bind(SyntaxTree.Root.Statements);
+        diagnostics.AddRange(program.Diagnostics);
+        if (diagnostics.Count != 0)
+        {
+            return new BytecodeCompilationResult(null, [.. diagnostics], null);
+        }
+        if (!BytecodeCompiler.TryCompile(program, out var bytecode, out var reason))
+        {
+            return new BytecodeCompilationResult(null, [], reason);
+        }
+        return new BytecodeCompilationResult(new CompiledScript(bytecode!), [], null);
     }
 
     /// <summary>

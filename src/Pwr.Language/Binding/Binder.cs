@@ -209,8 +209,11 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
 
     private BoundExpression BindVariable(VariableExpressionSyntax syntax)
     {
-        var symbol = semanticModel.GetSymbolInfo(syntax).Symbol ??
-            semanticModel.GetSymbolInfo(syntax.Variable).Symbol;
+        // A command argument's expression node can carry the destination
+        // parameter symbol. The variable token still identifies the value to
+        // load, so prefer it when producing executable code.
+        var symbol = semanticModel.GetSymbolInfo(syntax.Variable).Symbol ??
+            semanticModel.GetSymbolInfo(syntax).Symbol;
         if (symbol is null && _sessionVariables.TryGetValue(syntax.Variable.Text, out var sessionSymbol))
         {
             symbol = sessionSymbol;
@@ -253,22 +256,35 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
         CommandExpressionSyntax syntax,
         SemanticSymbol? function)
     {
-        if (function is null || function.Kind != SemanticSymbolKind.Function || function.Parameters.Count == 0)
+        if (function is null ||
+            function.Kind is not (SemanticSymbolKind.Function or SemanticSymbolKind.Command) ||
+            function.Parameters.Count == 0)
         {
             return [];
         }
 
         var result = new List<BoundCallArgument>();
         var bound = new HashSet<SemanticSymbol>(ReferenceEqualityComparer.Instance);
+        var positionalParameters = function.Kind == SemanticSymbolKind.Command
+            ? function.Parameters.Where(parameter => parameter.Position is not null)
+                .OrderBy(parameter => parameter.Position).ToArray()
+            : function.Parameters;
         var positionalIndex = 0;
         for (var index = 0; index < syntax.Arguments.Count; index++)
         {
             var argument = syntax.Arguments[index];
-            if (argument is NameExpressionSyntax name && name.Identifier.Kind == SyntaxKind.ParameterToken &&
-                (semanticModel.GetSymbolInfo(name).Symbol ??
-                 semanticModel.GetSymbolInfo(name.Identifier).Symbol) is { } parameter)
+            if (argument is NameExpressionSyntax name && name.Identifier.Kind == SyntaxKind.ParameterToken)
             {
-                bound.Add(parameter);
+                var parameter = semanticModel.GetSymbolInfo(name).Symbol ??
+                    semanticModel.GetSymbolInfo(name.Identifier).Symbol ??
+                    ResolveParameter(function, name.Identifier);
+                if (parameter is null) continue;
+                if (!bound.Add(parameter) && function.Kind == SemanticSymbolKind.Command)
+                {
+                    _diagnostics.Report(
+                        name.Identifier.Span,
+                        $"Parameter '{parameter.Name}' is specified more than once.");
+                }
                 if (parameter.Type == TypeSymbol.Switch)
                 {
                     result.Add(new BoundCallArgument(
@@ -278,19 +294,50 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
                 {
                     result.Add(new BoundCallArgument(parameter, BindCommandArgument(syntax.Arguments[index])));
                 }
+                else if (function.Kind == SemanticSymbolKind.Command)
+                {
+                    _diagnostics.Report(
+                        name.Identifier.Span,
+                        $"Parameter '{parameter.Name}' requires an argument.");
+                }
                 continue;
             }
 
-            while (positionalIndex < function.Parameters.Count && bound.Contains(function.Parameters[positionalIndex]))
+            while (positionalIndex < positionalParameters.Count && bound.Contains(positionalParameters[positionalIndex]))
             {
                 positionalIndex++;
             }
-            if (positionalIndex >= function.Parameters.Count) continue;
-            var positional = function.Parameters[positionalIndex++];
+            if (positionalIndex >= positionalParameters.Count)
+            {
+                if (function.Kind == SemanticSymbolKind.Command)
+                {
+                    _diagnostics.Report(
+                        argument.Span,
+                        $"Command '{function.Name}' received too many positional arguments.");
+                }
+                continue;
+            }
+            var positional = positionalParameters[positionalIndex++];
             bound.Add(positional);
             result.Add(new BoundCallArgument(positional, BindCommandArgument(argument)));
         }
         return result;
+    }
+
+    private SemanticSymbol? ResolveParameter(SemanticSymbol command, SyntaxToken token)
+    {
+        var suppliedName = token.Text[1..];
+        var matches = command.Parameters.Where(parameter =>
+            parameter.Name.AsSpan(1).StartsWith(suppliedName, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var exact = matches.FirstOrDefault(parameter =>
+            parameter.Name.AsSpan(1).Equals(suppliedName, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null) return exact;
+        if (matches.Length == 1) return matches[0];
+
+        _diagnostics.Report(token.Span, matches.Length == 0
+            ? $"Command '{command.Name}' has no parameter named '-{suppliedName}'."
+            : $"Parameter name '-{suppliedName}' is ambiguous for command '{command.Name}'.");
+        return null;
     }
 
     private TypeSymbol GetType(SyntaxNode syntax) => semanticModel.GetTypeInfo(syntax).Type;

@@ -1297,7 +1297,8 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             definition.Module,
             definition.Signature,
             definition.DescriptionProvider,
-            definition.DisplayKind);
+            definition.DisplayKind,
+            definition.Parameters);
 
     private void Record(SyntaxNode node, TypeSymbol type, SemanticSymbol symbol)
     {

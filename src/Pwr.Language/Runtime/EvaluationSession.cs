@@ -2,9 +2,296 @@ using Pwr.Language.Semantics;
 
 namespace Pwr.Language.Runtime;
 
-public sealed class EvaluationSession
+public sealed class EvaluationSession : ISemanticResolver
 {
     internal Dictionary<string, VariableState> Variables { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Dictionary<string, SessionFunction> _functions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RuntimeCommand> _commands = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string?> _nativeCommands = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> _errorOutput = [];
+
+    /// <summary>Cancellation observed by bytecode loops and command invocations.</summary>
+    public CancellationToken CancellationToken { get; set; }
+
+    public EvaluationSession()
+    {
+        Variables["$LASTEXITCODE"] = new VariableState(
+            TypeSymbol.Int, IsExplicitlyTyped: true, 0L);
+        RegisterCommand("Write-Output", context => new CommandResult(
+            context.PipelineInput.Concat(context.Arguments), []));
+        RegisterCommand("Out-String", context => CommandResult.FromOutput(string.Join(
+            Environment.NewLine,
+            (context.HasPipelineInput ? context.PipelineInput : context.Arguments)
+                .Select(value => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)))));
+        RegisterCommand("Write-Error", context => new CommandResult(
+            [],
+            (context.HasPipelineInput ? context.PipelineInput : context.Arguments)
+                .Select(value => Convert.ToString(
+                    value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty)
+                .ToArray()));
+    }
+
+    /// <summary>Registers or replaces a command available to subsequent compilations.</summary>
+    public void RegisterCommand(
+        string name,
+        CommandHandler handler,
+        TypeSymbol? outputType = null,
+        string module = "session",
+        IReadOnlyList<CommandParameter>? parameters = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(handler);
+        var normalizedParameters = (parameters ?? []).Select(parameter =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(parameter.Name);
+            if (parameter.Position < -1)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(parameters), parameter.Position, "A command parameter position must be -1 or greater.");
+            }
+            var parameterName = parameter.Name.StartsWith('$') ? parameter.Name : $"${parameter.Name}";
+            if (parameterName.Length == 1)
+            {
+                throw new ArgumentException("A command parameter name cannot be empty.", nameof(parameters));
+            }
+            return parameter with { Name = parameterName };
+        }).ToArray();
+        if (normalizedParameters.Select(parameter => parameter.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalizedParameters.Length)
+        {
+            throw new ArgumentException("Command parameter names must be unique.", nameof(parameters));
+        }
+        if (normalizedParameters.Where(parameter => parameter.Position >= 0)
+            .Select(parameter => parameter.Position).Distinct().Count() !=
+            normalizedParameters.Count(parameter => parameter.Position >= 0))
+        {
+            throw new ArgumentException("Positional command parameter positions must be unique.", nameof(parameters));
+        }
+        _commands[name] = new RuntimeCommand(
+            name, outputType ?? TypeSymbol.Any, handler, module, normalizedParameters);
+    }
+
+    internal object? GetVariable(string name) => Variables.GetValueOrDefault(name)?.Value;
+
+    internal void SetVariable(string name, object? value, TypeSymbol type, bool isExplicitlyTyped)
+    {
+        var explicitlyTyped = isExplicitlyTyped ||
+            Variables.GetValueOrDefault(name)?.IsExplicitlyTyped == true;
+        Variables[name] = new VariableState(type, explicitlyTyped, value);
+    }
+
+    internal void RegisterFunctions(BytecodeProgram program)
+    {
+        foreach (var function in program.Functions.Values)
+        {
+            _functions[function.Name] = new SessionFunction(function, program);
+        }
+    }
+
+    internal bool TryGetFunction(string name, out SessionFunction function) =>
+        _functions.TryGetValue(name, out function!);
+
+    internal bool TryInvokeCommand(
+        string name,
+        IReadOnlyList<object?> arguments,
+        IReadOnlyList<string?> parameterNames,
+        IEnumerable<object?> pipelineInput,
+        bool hasPipelineInput,
+        out CommandResult result)
+    {
+        if (_commands.TryGetValue(name, out var command))
+        {
+            CancellationToken.ThrowIfCancellationRequested();
+            var boundParameters = BindCommandParameters(parameterNames, arguments);
+            result = command.Handler(new CommandContext(
+                arguments, boundParameters, pipelineInput, hasPipelineInput, CancellationToken));
+            result = TrackCommandCompletion(result);
+            return true;
+        }
+        if (TryResolveNativeCommand(name, out var executable))
+        {
+            CancellationToken.ThrowIfCancellationRequested();
+            result = NativeCommand.Invoke(executable, new CommandContext(
+                arguments,
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase),
+                pipelineInput,
+                hasPipelineInput,
+                CancellationToken), this);
+            result = TrackCommandCompletion(result);
+            return true;
+        }
+        result = null!;
+        return false;
+    }
+
+    private static Dictionary<string, object?> BindCommandParameters(
+        IReadOnlyList<string?> parameterNames,
+        IReadOnlyList<object?> arguments)
+    {
+        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < arguments.Count && index < parameterNames.Count; index++)
+        {
+            if (parameterNames[index] is { } name) result[name] = arguments[index];
+        }
+        return result;
+    }
+
+    private CommandResult TrackCommandCompletion(CommandResult result)
+    {
+        var reported = 0;
+        return result with { Output = TrackOutput(result.Output, result.Errors) };
+
+        IEnumerable<object?> TrackOutput(
+            IEnumerable<object?> output,
+            IReadOnlyList<string> errors)
+        {
+            try
+            {
+                foreach (var value in output) yield return value;
+            }
+            finally
+            {
+                if (Interlocked.Exchange(ref reported, 1) == 0) _errorOutput.AddRange(errors);
+            }
+        }
+    }
+
+    internal void SetLastExitCode(int exitCode) => Variables["$LASTEXITCODE"] = new(
+        TypeSymbol.Int, IsExplicitlyTyped: true, (long)exitCode);
+
+    internal int ErrorCount => _errorOutput.Count;
+
+    internal IReadOnlyList<string> GetErrorsSince(int index) =>
+        index >= _errorOutput.Count ? [] : _errorOutput[index..].ToArray();
+
+    public bool TryResolveType(string name, out TypeSymbol type)
+    {
+        type = TypeSymbol.Lookup(name)!;
+        return type is not null;
+    }
+
+    public bool TryResolveVariable(string name, out SemanticSymbolDefinition definition)
+    {
+        if (Variables.TryGetValue(name, out var variable))
+        {
+            definition = new SemanticSymbolDefinition(name, SemanticSymbolKind.Variable, variable.Type);
+            return true;
+        }
+        definition = null!;
+        return false;
+    }
+
+    public bool TryResolveCommand(
+        string name,
+        IReadOnlyList<string> arguments,
+        out SemanticSymbolDefinition definition)
+    {
+        _ = arguments;
+        if (_functions.TryGetValue(name, out var registered))
+        {
+            var function = registered.Function;
+            var parameters = function.ParameterNames.Select((parameterName, index) => new SemanticSymbol(
+                parameterName,
+                SemanticSymbolKind.Parameter,
+                function.ParameterTypes[index])).ToArray();
+            definition = new SemanticSymbolDefinition(
+                name,
+                SemanticSymbolKind.Function,
+                function.ReturnType,
+                Module: "session",
+                Parameters: parameters);
+            return true;
+        }
+        if (_commands.TryGetValue(name, out var command))
+        {
+            var parameters = command.Parameters.Select(parameter => new SemanticSymbol(
+                parameter.Name,
+                SemanticSymbolKind.Parameter,
+                parameter.Type,
+                position: parameter.Position >= 0 ? parameter.Position : null)).ToArray();
+            definition = new SemanticSymbolDefinition(
+                command.Name,
+                SemanticSymbolKind.Command,
+                command.OutputType,
+                Module: command.Module,
+                Parameters: parameters);
+            return true;
+        }
+        if (TryResolveNativeCommand(name, out _))
+        {
+            definition = new SemanticSymbolDefinition(
+                name,
+                SemanticSymbolKind.Command,
+                TypeSymbol.StringArray,
+                Module: "native");
+            return true;
+        }
+        definition = null!;
+        return false;
+    }
+
+    public bool TryResolveMember(
+        TypeSymbol receiverType,
+        string memberName,
+        out SemanticSymbolDefinition definition)
+    {
+        _ = receiverType;
+        _ = memberName;
+        definition = null!;
+        return false;
+    }
+
+    private bool TryResolveNativeCommand(string name, out string executable)
+    {
+        if (_nativeCommands.TryGetValue(name, out var cached))
+        {
+            executable = cached!;
+            return cached is not null;
+        }
+
+        executable = FindNativeCommand(name)!;
+        _nativeCommands[name] = executable;
+        return executable is not null;
+    }
+
+    private static string? FindNativeCommand(string name)
+    {
+        if ((name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar)) &&
+            File.Exists(name) && IsDirectlyExecutable(name))
+        {
+            return Path.GetFullPath(name);
+        }
+
+        var extensions = OperatingSystem.IsWindows()
+            ? (Environment.GetEnvironmentVariable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD")
+                .Split(';', StringSplitOptions.RemoveEmptyEntries)
+                .Where(extension => extension.Equals(".COM", StringComparison.OrdinalIgnoreCase) ||
+                    extension.Equals(".EXE", StringComparison.OrdinalIgnoreCase))
+                .ToArray()
+            : [string.Empty];
+        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (var extension in extensions)
+            {
+                var candidate = Path.Combine(directory, OperatingSystem.IsWindows() &&
+                    !Path.HasExtension(name) ? name + extension : name);
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static bool IsDirectlyExecutable(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return true;
+        var extension = Path.GetExtension(path);
+        return extension.Equals(".com", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".exe", StringComparison.OrdinalIgnoreCase);
+    }
 }
 
 internal sealed record VariableState(TypeSymbol Type, bool IsExplicitlyTyped, object? Value);
+
+internal sealed record SessionFunction(BytecodeFunction Function, BytecodeProgram Program);

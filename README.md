@@ -18,7 +18,7 @@ PWR targets .NET 10 and uses a clean language pipeline rather than the existing
 PowerShell execution engine:
 
 ```text
-source -> lexer -> parser -> semantic analysis -> binder -> interpreter
+source -> lexer -> parser -> semantic analysis -> binder -> bytecode lowering -> VM
 ```
 
 The solution contains:
@@ -45,7 +45,7 @@ and proposed type-system direction.
 
 ## Current executable slice
 
-The interpreter currently executes integer, Boolean, null, and string literals;
+The runtime currently executes integer, Boolean, null, and string literals;
 variables, assignment, and mutation; typed declarations; arithmetic and
 comparisons; arrays and hashtables; branches; `for`, `foreach`, `while`, and
 `do` loops; `switch`; labelled loop control; `try`/`catch`/`finally`, `throw`,
@@ -53,8 +53,50 @@ and `exit`; functions and returns; casts, indexing, and CLR instance/static
 member invocation; comments; and parenthesized expressions. The compiler
 exposes the complete recoverable, syntax-independent representation through
 `Compilation.GetBoundProgram()`. Unresolved commands remain explicit bound
-calls with a local resolution diagnostic. Native command execution and
-PowerShell pipeline streaming are subsequent compatibility slices.
+calls with a local resolution diagnostic. Evaluation sessions resolve compiled
+functions, registered intrinsic commands, and native executables found on
+`PATH`. Registered command stages consume success output lazily, allowing a
+downstream stage to stop without forcing the complete upstream sequence. The
+final host boundary materializes output for `EvaluationResult`. Native standard
+output is read line-by-line while pipeline input is written concurrently, which
+avoids full-output buffering and stdin/stdout pipe deadlocks. Native standard
+error remains separate and `$LASTEXITCODE` is updated after full enumeration;
+stopping early terminates the remaining native process tree. Asynchronous
+bounded backpressure is a subsequent compatibility slice.
+
+The first bytecode runtime slice lowers literals, variables, arithmetic,
+comparisons, arrays, hashtables, branches, `for`, `foreach`, `while`, and `do`
+loops, function calls, returns, casts, indexing, and CLR member calls to compact
+instructions. Function parameters and locals use per-call numeric slots, while
+script globals and compiled functions persist in the evaluation session. This
+allows functions declared in one REPL submission to be called by later
+submissions. Constructs not covered by this initial opcode set, including
+`switch` and `try`, temporarily use the tree interpreter. The REPL
+buffers parser-incomplete input and displays a continuation prompt for
+multi-line submissions.
+
+`EvaluationSession.RegisterCommand()` lets a host install commands without
+moving command behavior into the parser or binder. PWR includes initial
+`Write-Output`, `Write-Error`, and `Out-String` intrinsics. The CLI enumerates
+success output, keeps non-terminating command errors on the error stream, and
+invokes native programs without an intermediate shell. Native arguments such
+as `--version` remain single command values. A host command can declare
+`CommandParameter` metadata: non-negative positions opt parameters into
+positional binding, while all declared parameters support case-insensitive
+names and unambiguous prefixes. Switches bind to `true`; unknown, ambiguous,
+duplicate, missing-value, and excess-positional arguments are diagnosed before
+execution. Handlers receive both source-ordered arguments and a
+case-insensitive `CommandContext.BoundParameters` map. Evaluation sessions
+carry a cancellation token; bytecode and interpreter loops observe it, native
+waits terminate the child process tree, and Ctrl+C cancels the active REPL
+submission without ending the session.
+
+Hosts that repeatedly execute a script can call `Compilation.CompileBytecode()`
+once and reuse the returned `CompiledScript`. Its `Evaluate()` method performs
+execution only; parsing, semantic analysis, binding, and lowering stay outside
+the measured or repeated path. Numeric bytecode programs are translated once
+to CLR IL by the first tier, while the portable VM remains the execution path
+for dynamic values and instructions that have not yet been specialized.
 
 Every first-class expression and statement produced by the parser has a
 corresponding bound representation. Structurally recovered generic syntax is
@@ -152,6 +194,13 @@ dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-analysis 
 
 `--max-allocated-bytes` is optional and makes the probe fail when average managed
 allocations per complete analysis exceed the supplied byte ceiling.
+
+Measure compile-once bytecode execution against an equivalent pure-Python
+numeric loop (both measurements exclude process startup and compilation):
+
+```powershell
+dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-runtime --work 10000 --warmup 100 --iterations 1000 --require-faster
+```
 
 ## VS Code language server
 
