@@ -394,6 +394,7 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             var parameterBindings = parameters
                 .Select(parameter => new ParameterBinding(parameter, CreateParameterSymbol(parameter)))
                 .ToArray();
+            ValidateParameterAliases(function.Name.Text, parameterBindings);
             var signature = $"{function.Name.Text}({string.Join(", ", parameters.Select(GetParameterSignature))})";
             var symbol = new SemanticSymbol(
                 function.Name.Text,
@@ -538,8 +539,90 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             SemanticSymbolKind.Parameter,
             type,
             parameter.Variable.Span,
-            signature: $"{parameter.Variable.Text}: {type.Name}");
+            signature: $"{parameter.Variable.Text}: {type.Name}",
+            aliases: GetParameterAliases(parameter),
+            isMandatory: IsMandatoryParameter(parameter));
     }
+
+    private string[] GetParameterAliases(ParameterSyntax parameter)
+    {
+        var aliases = new List<string>();
+        foreach (var attribute in parameter.Attributes.Where(attribute =>
+            IsAttribute(attribute.Name.Text, "Alias")))
+        {
+            foreach (var argument in attribute.Arguments)
+            {
+                if (argument is LiteralExpressionSyntax { Value: string alias } &&
+                    NormalizeParameterName(alias) is { Length: > 0 } normalized)
+                {
+                    aliases.Add(normalized);
+                }
+                else
+                {
+                    _diagnostics.Report(argument.Span, "Alias arguments must be non-empty constant strings.");
+                }
+            }
+        }
+        return aliases.ToArray();
+    }
+
+    private bool IsMandatoryParameter(ParameterSyntax parameter)
+    {
+        var mandatory = false;
+        foreach (var attribute in parameter.Attributes.Where(attribute =>
+            IsAttribute(attribute.Name.Text, "Parameter")))
+        {
+            foreach (var argument in attribute.Arguments.OfType<AssignmentExpressionSyntax>())
+            {
+                var targetName = argument.Target switch
+                {
+                    NameExpressionSyntax target => target.Identifier.Text,
+                    LiteralExpressionSyntax { Value: string targetValue } => targetValue,
+                    CommandExpressionSyntax target => target.Command.Text,
+                    _ => null,
+                };
+                if (!string.Equals(targetName, "Mandatory", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (argument.Expression is LiteralExpressionSyntax { Value: bool value })
+                {
+                    mandatory = value;
+                }
+                else
+                {
+                    _diagnostics.Report(
+                        argument.Expression.Span, "Parameter Mandatory must be a constant Boolean value.");
+                }
+            }
+        }
+        return mandatory;
+    }
+
+    private void ValidateParameterAliases(string functionName, IReadOnlyList<ParameterBinding> parameters)
+    {
+        var names = new Dictionary<string, ParameterBinding>(StringComparer.OrdinalIgnoreCase);
+        foreach (var parameter in parameters)
+        {
+            names.TryAdd(NormalizeParameterName(parameter.Symbol.Name), parameter);
+        }
+        foreach (var parameter in parameters)
+        {
+            foreach (var alias in parameter.Symbol.Aliases)
+            {
+                if (names.TryAdd(alias, parameter)) continue;
+                _diagnostics.Report(
+                    parameter.Syntax.Span,
+                    $"Parameter alias '{alias}' conflicts with another name or alias in function '{functionName}'.");
+            }
+        }
+    }
+
+    private static bool IsAttribute(string actualName, string expectedName) =>
+        actualName.Equals(expectedName, StringComparison.OrdinalIgnoreCase) ||
+        actualName.Equals($"{expectedName}Attribute", StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizeParameterName(string name) => name.TrimStart('$', '-');
 
     private TypeSymbol ResolveParameterType(ParameterSyntax parameter)
     {
@@ -1019,9 +1102,8 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             {
                 var parameterName = name.Identifier.Text[1..];
                 var matches = function.Parameters
-                    .Where(binding => binding.Symbol.Name.AsSpan(1).StartsWith(
-                        parameterName,
-                        StringComparison.OrdinalIgnoreCase))
+                    .Where(binding => GetParameterNames(binding.Symbol).Any(candidate =>
+                        candidate.StartsWith(parameterName, StringComparison.OrdinalIgnoreCase)))
                     .ToArray();
                 if (matches.Length == 0)
                 {
@@ -1031,12 +1113,11 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                     continue;
                 }
 
-                var exact = matches.FirstOrDefault(binding => binding.Symbol.Name.AsSpan(1).Equals(
-                    parameterName,
-                    StringComparison.OrdinalIgnoreCase));
-                if (exact is not null)
+                var exact = matches.Where(binding => GetParameterNames(binding.Symbol).Any(candidate =>
+                    candidate.Equals(parameterName, StringComparison.OrdinalIgnoreCase))).ToArray();
+                if (exact.Length != 0)
                 {
-                    matches = [exact];
+                    matches = exact;
                 }
 
                 if (matches.Length != 1)
@@ -1106,6 +1187,20 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                 positional.Type,
                 SemanticOccurrenceRole.Argument);
         }
+
+        foreach (var parameter in function.Parameters.Where(parameter =>
+            parameter.Symbol.IsMandatory && !boundParameters.Contains(parameter.Symbol)))
+        {
+            _diagnostics.Report(
+                command.Command.Span,
+                $"Missing mandatory parameter '{parameter.Symbol.Name}' for function '{function.Symbol.Name}'.");
+        }
+    }
+
+    private static IEnumerable<string> GetParameterNames(SemanticSymbol parameter)
+    {
+        yield return NormalizeParameterName(parameter.Name);
+        foreach (var alias in parameter.Aliases) yield return alias;
     }
 
     private TypeSymbol BindMember(MemberAccessExpressionSyntax member) =>

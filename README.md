@@ -81,7 +81,13 @@ Typed user-function arguments pass through the same runtime converter used by
 registered commands before a function body or tail-call target executes. This
 applies to ordinary bytecode frames, interpreter fallback, tail-frame rebinding,
 and functions invoked from later REPL submissions. A failed conversion writes a
-binding error without executing the function body.
+binding error without executing the function body. `[Alias(...)]` names join
+canonical parameter names in case-insensitive exact and unique-prefix lookup;
+binding always records the canonical name. `[Parameter(Mandatory = $true)]`
+requires an explicitly supplied positional or named value. Missing mandatory
+arguments, alias ambiguity, duplicate bindings through an alias, and conflicting
+alias declarations are diagnosed before the body runs, and the metadata remains
+available when the function is called from a later REPL submission.
 Constructs not covered
 by this initial opcode set, including
 `switch` and `try`, temporarily use the tree interpreter. The REPL
@@ -96,7 +102,8 @@ invokes native programs without an intermediate shell. Native arguments such
 as `--version` remain single command values. A host command can declare
 `CommandParameter` metadata: non-negative positions opt parameters into
 positional binding, while all declared parameters support case-insensitive
-names and unambiguous prefixes. Switches bind to `true`; unknown, ambiguous,
+names, aliases, and unambiguous prefixes. Parameters declared mandatory must be
+supplied before the handler can run. Switches bind to `true`; unknown, ambiguous,
 duplicate, missing-value, and excess-positional arguments are diagnosed before
 execution. Handlers receive both source-ordered arguments and a
 case-insensitive `CommandContext.BoundParameters` map. Values bound to typed

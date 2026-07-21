@@ -27,6 +27,18 @@ internal static class CommandArgumentConverter
             }
             boundParameters[parameter.Name] = convertedArguments[index];
         }
+        CommandParameter? missing = null;
+        foreach (var parameter in command.Parameters)
+        {
+            if (!parameter.Mandatory || boundParameters.ContainsKey(parameter.Name)) continue;
+            missing = parameter;
+            break;
+        }
+        if (missing is not null)
+        {
+            error = $"Missing mandatory parameter '{missing.Name}' for command '{command.Name}'.";
+            return false;
+        }
         error = null;
         return true;
     }

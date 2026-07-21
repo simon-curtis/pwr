@@ -55,7 +55,17 @@ public sealed class EvaluationSession : ISemanticResolver
             {
                 throw new ArgumentException("A command parameter name cannot be empty.", nameof(parameters));
             }
-            return parameter with { Name = parameterName };
+            var aliases = (parameter.Aliases ?? []).Select(alias =>
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(alias);
+                var normalized = alias.TrimStart('$', '-');
+                if (normalized.Length == 0)
+                {
+                    throw new ArgumentException("A command parameter alias cannot be empty.", nameof(parameters));
+                }
+                return normalized;
+            }).ToArray();
+            return parameter with { Name = parameterName, Aliases = aliases };
         }).ToArray();
         if (normalizedParameters.Select(parameter => parameter.Name)
             .Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalizedParameters.Length)
@@ -67,6 +77,16 @@ public sealed class EvaluationSession : ISemanticResolver
             normalizedParameters.Count(parameter => parameter.Position >= 0))
         {
             throw new ArgumentException("Positional command parameter positions must be unique.", nameof(parameters));
+        }
+        var parameterIdentifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var parameter in normalizedParameters)
+        {
+            if (!parameterIdentifiers.Add(parameter.Name.TrimStart('$')) ||
+                parameter.Aliases!.Any(alias => !parameterIdentifiers.Add(alias)))
+            {
+                throw new ArgumentException(
+                    "Command parameter names and aliases must be unique.", nameof(parameters));
+            }
         }
         _commands[name] = new RuntimeCommand(
             name, outputType ?? TypeSymbol.Any, handler, module, normalizedParameters);
@@ -194,7 +214,9 @@ public sealed class EvaluationSession : ISemanticResolver
             var parameters = function.ParameterNames.Select((parameterName, index) => new SemanticSymbol(
                 parameterName,
                 SemanticSymbolKind.Parameter,
-                function.ParameterTypes[index])).ToArray();
+                function.ParameterTypes[index],
+                aliases: function.ParameterAliases[index],
+                isMandatory: function.MandatoryParameters[index])).ToArray();
             definition = new SemanticSymbolDefinition(
                 name,
                 SemanticSymbolKind.Function,
@@ -209,7 +231,9 @@ public sealed class EvaluationSession : ISemanticResolver
                 parameter.Name,
                 SemanticSymbolKind.Parameter,
                 parameter.Type,
-                position: parameter.Position >= 0 ? parameter.Position : null)).ToArray();
+                position: parameter.Position >= 0 ? parameter.Position : null,
+                aliases: parameter.Aliases,
+                isMandatory: parameter.Mandatory)).ToArray();
             definition = new SemanticSymbolDefinition(
                 command.Name,
                 SemanticSymbolKind.Command,

@@ -385,6 +385,12 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                     : expression.ParameterArguments.Count == 0 && index < arguments.Length
                         ? arguments[index]
                         : null;
+                if (!hasArgument && parameter.IsMandatory)
+                {
+                    session.ReportError(
+                        $"Missing mandatory parameter '{parameter.Name}' for function '{function.Function.Name}'.");
+                    return null;
+                }
                 if (!hasArgument && index < function.ParameterMetadata.Count &&
                     function.ParameterMetadata[index].DefaultValue is { } defaultValue)
                 {

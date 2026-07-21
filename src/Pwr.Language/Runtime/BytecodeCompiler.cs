@@ -69,7 +69,9 @@ internal sealed class BytecodeCompiler
                     declaration.Parameters.Select(parameter => parameter.Name).ToArray(),
                     declaration.Parameters.Select(parameter => parameter.Type).ToArray(),
                     functionCompiler._localCount,
-                    declaration.Function.Type));
+                    declaration.Function.Type,
+                    declaration.Parameters.Select(parameter => parameter.IsMandatory).ToArray(),
+                    declaration.Parameters.Select(parameter => parameter.Aliases).ToArray()));
             }
 
             var mainCompiler = new BytecodeCompiler(globalSlots, globals);

@@ -24,7 +24,9 @@ public sealed class SemanticSymbol(
     Func<string?>? descriptionProvider = null,
     string? displayKind = null,
     IReadOnlyList<SemanticSymbol>? parameters = null,
-    int? position = null)
+    int? position = null,
+    IReadOnlyList<string>? aliases = null,
+    bool isMandatory = false)
 {
     public string Name { get; } = name;
 
@@ -49,6 +51,10 @@ public sealed class SemanticSymbol(
     public IReadOnlyList<SemanticSymbol> Parameters { get; } = parameters ?? [];
 
     public int? Position { get; } = position;
+
+    public IReadOnlyList<string> Aliases { get; } = aliases ?? [];
+
+    public bool IsMandatory { get; } = isMandatory;
 }
 
 public sealed record SemanticSymbolDefinition(

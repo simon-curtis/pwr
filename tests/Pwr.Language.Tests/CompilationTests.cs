@@ -621,6 +621,75 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_RegisteredCommandBindsAliasesAndMandatoryParameters()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Invoke-Alias",
+            context => CommandResult.FromOutput(
+                $"{context.BoundParameters["$Name"]}:{context.BoundParameters["$Force"]}"),
+            TypeSymbol.String,
+            parameters:
+            [
+                new CommandParameter(
+                    "Name", TypeSymbol.String, Mandatory: true, Aliases: ["Label"]),
+                new CommandParameter("Force", TypeSymbol.Switch, Aliases: ["ReallyForce"]),
+            ]);
+
+        var result = Compilation.CreateScript("Invoke-Alias -Lab value -Re").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("value:True");
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandReportsMissingMandatoryParameterBeforeHandler()
+    {
+        var invoked = false;
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Invoke-Alias",
+            _ =>
+            {
+                invoked = true;
+                return CommandResult.FromOutput("unexpected");
+            },
+            parameters: [new CommandParameter("Name", TypeSymbol.String, Mandatory: true)]);
+
+        var result = Compilation.CreateScript("Invoke-Alias").Evaluate(session);
+
+        await Assert.That(result.Succeeded).IsFalse();
+        await Assert.That(result.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("Missing mandatory parameter '$Name'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(invoked).IsFalse();
+    }
+
+    [Test]
+    public async Task RegisterCommand_RejectsAliasConflicts()
+    {
+        var session = new EvaluationSession();
+        var rejected = false;
+
+        try
+        {
+            session.RegisterCommand(
+                "Invoke-Alias",
+                _ => CommandResult.FromOutput(),
+                parameters:
+                [
+                    new CommandParameter("Name", TypeSymbol.String, Aliases: ["Value"]),
+                    new CommandParameter("Value", TypeSymbol.String),
+                ]);
+        }
+        catch (ArgumentException)
+        {
+            rejected = true;
+        }
+
+        await Assert.That(rejected).IsTrue();
+    }
+
+    [Test]
     public async Task Evaluate_RegisteredCommandConvertsTypedScalarArrayAndEnumParameters()
     {
         var session = new EvaluationSession();
@@ -812,6 +881,147 @@ public sealed class CompilationTests
         await Assert.That(call.Diagnostics).IsEmpty();
         await Assert.That(call.Engine).IsEqualTo(ExecutionEngine.Bytecode);
         await Assert.That(call.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_UserFunctionBindsAliasToMandatoryParameter()
+    {
+        const string source = """
+            function Get-Label {
+                param([Parameter(Mandatory = $true)][Alias('Label', 'L')][string]$Name)
+                return $Name
+            }
+            Get-Label -Lab value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo("value");
+    }
+
+    [Test]
+    public async Task Evaluate_UserFunctionReportsMissingMandatoryParameter()
+    {
+        const string source = """
+            function Get-Label {
+                param(
+                    [Parameter(Mandatory = $true)][string]$Name,
+                    [string]$Other)
+                return $Name
+            }
+            Get-Label -Other value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Succeeded).IsFalse();
+        await Assert.That(result.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("Missing mandatory parameter '$Name'", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterFallbackBindsFunctionAlias()
+    {
+        const string source = """
+            function Get-Label {
+                param([Parameter(Mandatory = $true)][Alias('Label')][string]$Name)
+                try { return $Name } finally { $finished = $true }
+            }
+            Get-Label -Lab value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsEqualTo("value");
+    }
+
+    [Test]
+    public async Task Evaluate_PersistedFunctionRetainsAliasesAndMandatoryMetadata()
+    {
+        var session = new EvaluationSession();
+        var declaration = Compilation.CreateScript("""
+            function Get-Label {
+                param(
+                    [Parameter(Mandatory = $true)][Alias('Label')][string]$Name,
+                    [string]$Other)
+                return $Name
+            }
+            """).Evaluate(session);
+
+        var aliasCall = Compilation.CreateScript("Get-Label -Lab value").Evaluate(session);
+        var missingCall = Compilation.CreateScript("Get-Label -Other value").Evaluate(session);
+
+        await Assert.That(declaration.Diagnostics).IsEmpty();
+        await Assert.That(aliasCall.Diagnostics).IsEmpty();
+        await Assert.That(aliasCall.Value).IsEqualTo("value");
+        await Assert.That(missingCall.Succeeded).IsFalse();
+        await Assert.That(missingCall.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("Missing mandatory parameter '$Name'", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_TailCallBindsParameterAlias()
+    {
+        const string source = """
+            function Get-Count {
+                param(
+                    [Parameter(Mandatory = $true)][Alias('Left')][int]$Remaining,
+                    [Parameter(Mandatory = $true)][Alias('Result')][int]$Total)
+                if ($Remaining -le 0) { return $Total }
+                $next = $Remaining - 1
+                $sum = $Total + 1
+                return Get-Count -Result $sum -Left $next
+            }
+            Get-Count -Left 10000 -Result 0
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(10000L);
+    }
+
+    [Test]
+    public async Task Evaluate_FunctionReportsAliasConflictsAndAmbiguousPrefixes()
+    {
+        var conflict = Compilation.CreateScript("""
+            function Invoke-Conflict(
+                [Alias('Second')][string]$First,
+                [string]$Second) { return $First }
+            """).Evaluate();
+        var ambiguous = Compilation.CreateScript("""
+            function Invoke-Ambiguous(
+                [Alias('Label')][string]$Name,
+                [Alias('Length')][string]$Number) { return $Name }
+            Invoke-Ambiguous -L value
+            """).Evaluate();
+
+        await Assert.That(conflict.Succeeded).IsFalse();
+        await Assert.That(conflict.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("alias 'Second' conflicts", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(ambiguous.Succeeded).IsFalse();
+        await Assert.That(ambiguous.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("ambiguous", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_ExactAliasWinsOverLongerAliasPrefix()
+    {
+        const string source = """
+            function Select-Alias(
+                [Alias('L')][string]$First,
+                [Alias('Length')][string]$Second) { return $First }
+            Select-Alias -L exact -Length other
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("exact");
     }
 
     private enum CommandTestMode

@@ -221,7 +221,7 @@ public sealed class BoundTreeTests
     {
         const string source = """
             function Invoke-Work {
-                param([Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$Name)
+                param([Parameter(Mandatory = $true)][Alias('Label')][ValidateNotNullOrEmpty()][string]$Name)
                 return $Name
             }
             """;
@@ -234,7 +234,9 @@ public sealed class BoundTreeTests
         var metadata = function.ParameterMetadata.Single();
         await Assert.That(metadata.TypeConstraint).IsEqualTo(TypeSymbol.String);
         await Assert.That(metadata.Attributes.Select(attribute => attribute.Name))
-            .IsEquivalentTo(["Parameter", "ValidateNotNullOrEmpty"]);
+            .IsEquivalentTo(["Parameter", "Alias", "ValidateNotNullOrEmpty"]);
+        await Assert.That(function.Parameters.Single().IsMandatory).IsTrue();
+        await Assert.That(function.Parameters.Single().Aliases).IsEquivalentTo(["Label"]);
         var mandatory = (BoundAssignmentExpression)metadata.Attributes[0].Arguments.Single();
         await Assert.That(((BoundLiteralExpression)mandatory.Target).Value).IsEqualTo("Mandatory");
     }

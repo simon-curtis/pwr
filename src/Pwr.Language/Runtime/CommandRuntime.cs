@@ -33,10 +33,14 @@ public delegate CommandResult CommandHandler(CommandContext context);
 /// <param name="Name">The parameter name, with or without a leading dollar sign.</param>
 /// <param name="Type">The semantic and runtime conversion type. Switch parameters bind presence to true.</param>
 /// <param name="Position">A non-negative positional index, or -1 for a named-only parameter.</param>
+/// <param name="Mandatory">Whether callers must supply the parameter.</param>
+/// <param name="Aliases">Optional case-insensitive alternative names, without a leading dash.</param>
 public sealed record CommandParameter(
     string Name,
     TypeSymbol Type,
-    int Position = -1);
+    int Position = -1,
+    bool Mandatory = false,
+    IReadOnlyList<string>? Aliases = null);
 
 internal sealed record RuntimeCommand(
     string Name,

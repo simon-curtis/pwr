@@ -265,6 +265,8 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
 
         var result = new List<BoundCallArgument>();
         var bound = new HashSet<SemanticSymbol>(ReferenceEqualityComparer.Instance);
+        var reportBindingDiagnostics = function.Kind == SemanticSymbolKind.Command ||
+            function.DeclarationSpan is null;
         var positionalParameters = function.Kind == SemanticSymbolKind.Command
             ? function.Parameters.Where(parameter => parameter.Position is not null)
                 .OrderBy(parameter => parameter.Position).ToArray()
@@ -279,7 +281,7 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
                     semanticModel.GetSymbolInfo(name.Identifier).Symbol ??
                     ResolveParameter(function, name.Identifier);
                 if (parameter is null) continue;
-                if (!bound.Add(parameter) && function.Kind == SemanticSymbolKind.Command)
+                if (!bound.Add(parameter) && reportBindingDiagnostics)
                 {
                     _diagnostics.Report(
                         name.Identifier.Span,
@@ -294,7 +296,7 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
                 {
                     result.Add(new BoundCallArgument(parameter, BindCommandArgument(syntax.Arguments[index])));
                 }
-                else if (function.Kind == SemanticSymbolKind.Command)
+                else if (reportBindingDiagnostics)
                 {
                     _diagnostics.Report(
                         name.Identifier.Span,
@@ -309,7 +311,7 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
             }
             if (positionalIndex >= positionalParameters.Count)
             {
-                if (function.Kind == SemanticSymbolKind.Command)
+                if (reportBindingDiagnostics)
                 {
                     _diagnostics.Report(
                         argument.Span,
@@ -321,6 +323,17 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
             bound.Add(positional);
             result.Add(new BoundCallArgument(positional, BindCommandArgument(argument)));
         }
+        if (reportBindingDiagnostics)
+        {
+            foreach (var parameter in function.Parameters.Where(parameter =>
+                parameter.IsMandatory && !bound.Contains(parameter)))
+            {
+                _diagnostics.Report(
+                    syntax.Command.Span,
+                    $"Missing mandatory parameter '{parameter.Name}' for " +
+                    $"{(function.Kind == SemanticSymbolKind.Function ? "function" : "command")} '{function.Name}'.");
+            }
+        }
         return result;
     }
 
@@ -328,16 +341,25 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
     {
         var suppliedName = token.Text[1..];
         var matches = command.Parameters.Where(parameter =>
-            parameter.Name.AsSpan(1).StartsWith(suppliedName, StringComparison.OrdinalIgnoreCase)).ToArray();
-        var exact = matches.FirstOrDefault(parameter =>
-            parameter.Name.AsSpan(1).Equals(suppliedName, StringComparison.OrdinalIgnoreCase));
-        if (exact is not null) return exact;
+            GetParameterNames(parameter).Any(candidate =>
+                candidate.StartsWith(suppliedName, StringComparison.OrdinalIgnoreCase))).ToArray();
+        var exact = matches.Where(parameter => GetParameterNames(parameter).Any(candidate =>
+            candidate.Equals(suppliedName, StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (exact.Length == 1) return exact[0];
+        if (exact.Length > 1) matches = exact;
         if (matches.Length == 1) return matches[0];
 
+        var kind = command.Kind == SemanticSymbolKind.Function ? "Function" : "Command";
         _diagnostics.Report(token.Span, matches.Length == 0
-            ? $"Command '{command.Name}' has no parameter named '-{suppliedName}'."
-            : $"Parameter name '-{suppliedName}' is ambiguous for command '{command.Name}'.");
+            ? $"{kind} '{command.Name}' has no parameter named '-{suppliedName}'."
+            : $"Parameter name '-{suppliedName}' is ambiguous for {kind.ToLowerInvariant()} '{command.Name}'.");
         return null;
+    }
+
+    private static IEnumerable<string> GetParameterNames(SemanticSymbol parameter)
+    {
+        yield return parameter.Name.TrimStart('$', '-');
+        foreach (var alias in parameter.Aliases) yield return alias;
     }
 
     private TypeSymbol GetType(SyntaxNode syntax) => semanticModel.GetTypeInfo(syntax).Type;

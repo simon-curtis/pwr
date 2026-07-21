@@ -334,6 +334,9 @@ internal sealed class VirtualMachine
         IReadOnlyList<string?> parameterNames)
     {
         var nextPositional = 0;
+        Span<bool> supplied = function.ParameterNames.Count <= 128
+            ? stackalloc bool[function.ParameterNames.Count]
+            : new bool[function.ParameterNames.Count];
         for (var index = 0; index < arguments.Count; index++)
         {
             var suppliedName = index < parameterNames.Count ? parameterNames[index] : null;
@@ -352,16 +355,32 @@ internal sealed class VirtualMachine
                     return false;
                 }
                 locals[slot] = VmValue.FromObject(converted);
+                supplied[slot] = true;
             }
+        }
+        for (var slot = 0; slot < function.ParameterNames.Count; slot++)
+        {
+            if (!function.MandatoryParameters[slot] || supplied[slot]) continue;
+            _session.ReportError(
+                $"Missing mandatory parameter '{function.ParameterNames[slot]}' for function '{function.Name}'.");
+            return false;
         }
         return true;
     }
 
     private static int FindParameter(BytecodeFunction function, string name)
     {
+        var suppliedName = name.AsSpan();
+        while (suppliedName.Length != 0 && suppliedName[0] is '$' or '-') suppliedName = suppliedName[1..];
         for (var index = 0; index < function.ParameterNames.Count; index++)
         {
-            if (function.ParameterNames[index].Equals(name, StringComparison.OrdinalIgnoreCase)) return index;
+            var canonicalName = function.ParameterNames[index].AsSpan();
+            while (canonicalName.Length != 0 && canonicalName[0] is '$' or '-') canonicalName = canonicalName[1..];
+            if (canonicalName.Equals(suppliedName, StringComparison.OrdinalIgnoreCase)) return index;
+            foreach (var alias in function.ParameterAliases[index])
+            {
+                if (alias.AsSpan().Equals(suppliedName, StringComparison.OrdinalIgnoreCase)) return index;
+            }
         }
         return -1;
     }
@@ -607,6 +626,9 @@ internal sealed class VirtualMachine
             Array.Clear(locals);
             var firstArgument = _count - argumentCount;
             var nextPositional = 0;
+            Span<bool> supplied = function.ParameterNames.Count <= 128
+                ? stackalloc bool[function.ParameterNames.Count]
+                : new bool[function.ParameterNames.Count];
             for (var index = 0; index < argumentCount; index++)
             {
                 var suppliedName = index < parameterNames.Count ? parameterNames[index] : null;
@@ -626,9 +648,17 @@ internal sealed class VirtualMachine
                         return false;
                     }
                     locals[slot] = converted;
+                    supplied[slot] = true;
                 }
             }
             _count = firstArgument;
+            for (var slot = 0; slot < function.ParameterNames.Count; slot++)
+            {
+                if (!function.MandatoryParameters[slot] || supplied[slot]) continue;
+                error = $"Missing mandatory parameter '{function.ParameterNames[slot]}' " +
+                    $"for function '{function.Name}'.";
+                return false;
+            }
             error = null;
             return true;
         }

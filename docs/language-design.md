@@ -70,8 +70,10 @@ success stream separately from error output. Intermediate bytecode operations
 preserve that laziness; only the final evaluation boundary materializes values.
 Registered commands may publish typed parameter metadata. The compiler binds
 declared positional parameters, case-insensitive named parameters and unique
-name prefixes, and switch presence; invalid invocations are diagnostics and do
-not reach the handler. The handler receives the supplied values in source order
+name or alias prefixes, mandatory presence, and switch presence; invalid
+invocations are diagnostics and do not reach the handler. Exact canonical or
+alias matches take precedence over longer prefix matches. The handler receives
+the supplied values in source order
 and as a case-insensitive bound-parameter map. Before dispatch, values for typed
 host parameters pass through the runtime command converter. It supports
 invariant scalar conversions, PowerShell Boolean truthiness, enums, arrays,
@@ -145,7 +147,11 @@ produce local diagnostics without preventing later statements from binding.
 At execution, typed arguments use the shared PowerShell value converter before
 the body runs. Ordinary VM frames, interpreter frames, allocation-free tail
 rebinding, and functions persisted across REPL submissions share the same
-conversion and binding-error behaviour. The language server's `PWR1004` remains
+conversion and binding-error behaviour. `[Alias(...)]` names participate in
+the same exact-then-prefix lookup as canonical names and resolve back to their
+canonical parameter symbol. `[Parameter(Mandatory = $true)]` is checked both
+during call binding and defensively when a runtime frame is populated; aliases
+and mandatory flags persist in bytecode session metadata. The language server's `PWR1004` remains
 a conservative static type-family diagnostic; it does not predict whether a
 particular string value will convert successfully at runtime.
 
