@@ -5,6 +5,7 @@
     <Project Path="src/Pwr.LanguageServer/Pwr.LanguageServer.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Pwr.Corpus/Pwr.Corpus.csproj" />
     <Project Path="tests/Pwr.Language.Tests/Pwr.Language.Tests.csproj" />
     <Project Path="tests/Pwr.LanguageServer.Tests/Pwr.LanguageServer.Tests.csproj" />
   </Folder>
