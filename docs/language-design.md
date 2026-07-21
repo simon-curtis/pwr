@@ -72,9 +72,13 @@ Registered commands may publish typed parameter metadata. The compiler binds
 declared positional parameters, case-insensitive named parameters and unique
 name prefixes, and switch presence; invalid invocations are diagnostics and do
 not reach the handler. The handler receives the supplied values in source order
-and as a case-insensitive bound-parameter map. Parameters whose position is
-`-1` are named-only. Native commands deliberately retain their unmodified raw
-argument vector.
+and as a case-insensitive bound-parameter map. Before dispatch, values for typed
+host parameters pass through the runtime command converter. It supports
+invariant scalar conversions, PowerShell Boolean truthiness, enums, arrays,
+nullable/default values, and public single-string constructors. Conversion
+failure becomes command error output and prevents handler invocation.
+Parameters whose position is `-1` are named-only. Native commands deliberately
+retain their unmodified raw argument vector.
 Native stdout and stderr map to the two outputs, and native completion updates
 `$LASTEXITCODE`. Native stdout is pulled one line at a time while stdin is
 written concurrently. Disposing an incompletely consumed native stream stops

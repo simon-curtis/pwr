@@ -31,7 +31,7 @@ public delegate CommandResult CommandHandler(CommandContext context);
 
 /// <summary>Describes a parameter accepted by a registered command.</summary>
 /// <param name="Name">The parameter name, with or without a leading dollar sign.</param>
-/// <param name="Type">The parameter's semantic type. Switch parameters bind presence to true.</param>
+/// <param name="Type">The semantic and runtime conversion type. Switch parameters bind presence to true.</param>
 /// <param name="Position">A non-negative positional index, or -1 for a named-only parameter.</param>
 public sealed record CommandParameter(
     string Name,

@@ -620,6 +620,94 @@ public sealed class CompilationTests
         await Assert.That(duplicatePositionRejected).IsTrue();
     }
 
+    [Test]
+    public async Task Evaluate_RegisteredCommandConvertsTypedScalarArrayAndEnumParameters()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Convert-Test",
+            context =>
+            {
+                var count = (long)context.BoundParameters["$Count"]!;
+                var enabled = (bool)context.BoundParameters["$Enabled"]!;
+                var names = (string[])context.BoundParameters["$Names"]!;
+                var mode = (CommandTestMode)context.BoundParameters["$Mode"]!;
+                var path = (FileInfo)context.BoundParameters["$Path"]!;
+                var optional = context.BoundParameters["$Optional"];
+                return CommandResult.FromOutput(
+                    $"{count}:{enabled}:{string.Join('|', names)}:{mode}:{path.Name}:{optional is null}");
+            },
+            TypeSymbol.String,
+            parameters:
+            [
+                new CommandParameter("Count", TypeSymbol.Int, Position: 0),
+                new CommandParameter("Enabled", TypeSymbol.Bool),
+                new CommandParameter("Names", TypeSymbol.StringArray),
+                new CommandParameter("Mode", new TypeSymbol(nameof(CommandTestMode), typeof(CommandTestMode))),
+                new CommandParameter("Path", TypeSymbol.FileInfo),
+                new CommandParameter("Optional", new TypeSymbol("nullable-int", typeof(long?))),
+            ]);
+
+        var result = Compilation.CreateScript(
+            "Convert-Test '42' -Enabled '' -Names @('first', 2) -Mode fast " +
+            "-Path sample.txt -Optional $null").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("42:False:first|2:Fast:sample.txt:True");
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandConversionFailureDoesNotInvokeHandler()
+    {
+        var invoked = false;
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Convert-Test",
+            _ =>
+            {
+                invoked = true;
+                return CommandResult.FromOutput("unexpected");
+            },
+            parameters: [new CommandParameter("Count", TypeSymbol.Int, Position: 0)]);
+
+        var result = Compilation.CreateScript("Convert-Test nope").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.ErrorOutput.Any(error =>
+            error.Contains("Cannot convert value 'nope'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(invoked).IsFalse();
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterFallbackUsesRegisteredCommandConversion()
+    {
+        long observed = 0;
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Convert-Test",
+            context =>
+            {
+                observed = (long)context.BoundParameters["$Count"]!;
+                return CommandResult.FromOutput(observed);
+            },
+            TypeSymbol.Int,
+            parameters: [new CommandParameter("Count", TypeSymbol.Int, Position: 0)]);
+
+        var result = Compilation.CreateScript("try { Convert-Test '7' } finally { $done = $true }")
+            .Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(observed).IsEqualTo(7L);
+    }
+
+    private enum CommandTestMode
+    {
+        Slow,
+        Fast,
+    }
+
     private static IEnumerable<object?> GetLazyValues()
     {
         yield return 1L;

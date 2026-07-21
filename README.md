@@ -94,7 +94,13 @@ positional binding, while all declared parameters support case-insensitive
 names and unambiguous prefixes. Switches bind to `true`; unknown, ambiguous,
 duplicate, missing-value, and excess-positional arguments are diagnosed before
 execution. Handlers receive both source-ordered arguments and a
-case-insensitive `CommandContext.BoundParameters` map. Evaluation sessions
+case-insensitive `CommandContext.BoundParameters` map. Values bound to typed
+host parameters are converted before the handler runs. This slice covers
+invariant scalar conversion, PowerShell-style Boolean truthiness,
+case-insensitive enums, scalar-to-array wrapping and per-element array
+conversion, nullable/default values, and public single-string constructors.
+An invalid conversion writes a command error and does not invoke the handler;
+native executable arguments are never converted. Evaluation sessions
 carry a cancellation token; bytecode and interpreter loops observe it, native
 waits terminate the child process tree, and Ctrl+C cancels the active REPL
 submission without ending the session.

@@ -103,9 +103,19 @@ public sealed class EvaluationSession : ISemanticResolver
         if (_commands.TryGetValue(name, out var command))
         {
             CancellationToken.ThrowIfCancellationRequested();
-            var boundParameters = BindCommandParameters(parameterNames, arguments);
+            if (!CommandArgumentConverter.TryBind(
+                command,
+                arguments,
+                parameterNames,
+                out var convertedArguments,
+                out var boundParameters,
+                out var bindingError))
+            {
+                result = TrackCommandCompletion(new CommandResult([], [bindingError!]));
+                return true;
+            }
             result = command.Handler(new CommandContext(
-                arguments, boundParameters, pipelineInput, hasPipelineInput, CancellationToken));
+                convertedArguments, boundParameters, pipelineInput, hasPipelineInput, CancellationToken));
             result = TrackCommandCompletion(result);
             return true;
         }
@@ -123,18 +133,6 @@ public sealed class EvaluationSession : ISemanticResolver
         }
         result = null!;
         return false;
-    }
-
-    private static Dictionary<string, object?> BindCommandParameters(
-        IReadOnlyList<string?> parameterNames,
-        IReadOnlyList<object?> arguments)
-    {
-        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        for (var index = 0; index < arguments.Count && index < parameterNames.Count; index++)
-        {
-            if (parameterNames[index] is { } name) result[name] = arguments[index];
-        }
-        return result;
     }
 
     private CommandResult TrackCommandCompletion(CommandResult result)
