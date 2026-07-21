@@ -1152,8 +1152,19 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
 
     private TypeSymbol BindScriptBlock(ScriptBlockExpressionSyntax expression)
     {
-        foreach (var statement in expression.Block.Statements) BindStatement(statement);
-        return TypeSymbol.Any;
+        var outerVariables = _variables;
+        _variables = CloneVariables(outerVariables);
+        _scopeDepth++;
+        try
+        {
+            foreach (var statement in expression.Block.Statements) BindStatement(statement);
+            return TypeSymbol.Any;
+        }
+        finally
+        {
+            _scopeDepth--;
+            _variables = outerVariables;
+        }
     }
 
     private TypeSymbol BindAssignmentExpression(AssignmentExpressionSyntax expression)

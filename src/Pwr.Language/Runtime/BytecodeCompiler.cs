@@ -17,6 +17,7 @@ internal sealed class BytecodeCompiler
     private readonly IReadOnlySet<SemanticSymbol> _tailCallableFunctions;
     private readonly List<BytecodeExceptionRegion> _exceptionRegions = [];
     private readonly List<BytecodeStatementRegion> _statementRegions = [];
+    private readonly Stack<PredicateContext> _predicates = [];
     private int _localCount;
     private int _exceptionDepth;
     private int _finallyDepth;
@@ -197,6 +198,14 @@ internal sealed class BytecodeCompiler
                 CurrentLoop(continueStatement.Label).ContinueJumps.Add(Emit(OpCode.Leave));
                 return;
             case BoundReturnStatement returnStatement:
+                if (_predicates.TryPeek(out var predicate))
+                {
+                    if (returnStatement.Expression is null) Emit(OpCode.PushConstant, data: null);
+                    else CompileExpression(returnStatement.Expression);
+                    Emit(OpCode.CapturePredicateReturn);
+                    predicate.ReturnJumps.Add(Emit(OpCode.Leave));
+                    return;
+                }
                 if (returnStatement.Expression is BoundCallExpression call && GetTailCallKind(call) is { } tailCall)
                 {
                     CompileCall(call, tailCall: tailCall);
@@ -365,11 +374,6 @@ internal sealed class BytecodeCompiler
         {
             throw Unsupported(statement, $"switch parameter '{unsupportedParameter}'");
         }
-        if (statement.Clauses.Any(clause => clause.Label is BoundScriptBlockExpression))
-        {
-            throw Unsupported(statement, "switch predicate scriptblocks");
-        }
-
         var currentItemSlot = _localCount++;
         _locals.Add(statement.CurrentItem, currentItemSlot);
         var enumeratorSlot = _localCount++;
@@ -392,9 +396,16 @@ internal sealed class BytecodeCompiler
         var context = PushLoop(label);
         foreach (var clause in statement.Clauses)
         {
-            Emit(OpCode.LoadLocal, currentItemSlot);
-            CompileExpression(clause.Label!);
-            Emit(OpCode.SwitchMatch, data: options);
+            if (clause.Label is BoundScriptBlockExpression predicate)
+            {
+                CompilePredicate(predicate);
+            }
+            else
+            {
+                Emit(OpCode.LoadLocal, currentItemSlot);
+                CompileExpression(clause.Label!);
+                Emit(OpCode.SwitchMatch, data: options);
+            }
             var nextClause = Emit(OpCode.JumpIfFalse);
             Emit(OpCode.PushConstant, data: true);
             Emit(OpCode.StoreLocal, matchedSlot);
@@ -419,6 +430,38 @@ internal sealed class BytecodeCompiler
         PopLoop(context, dispose);
         Emit(OpCode.LoadLocal, enumeratorSlot);
         Emit(OpCode.DisposeEnumerator);
+    }
+
+    private void CompilePredicate(BoundScriptBlockExpression predicate)
+    {
+        var slots = BoundVariableWrites.Collect(predicate.Body)
+            .Select(GetPredicateVariableSlot)
+            .Distinct()
+            .ToArray();
+        var begin = Emit(OpCode.BeginPredicate, data: slots);
+        var context = new PredicateContext();
+        _predicates.Push(context);
+        try
+        {
+            CompileStatement(predicate.Body);
+        }
+        finally
+        {
+            _ = _predicates.Pop();
+        }
+        var end = Emit(OpCode.EndPredicate);
+        foreach (var leave in context.ReturnJumps) Patch(leave, end);
+        Patch(begin, end + 1);
+    }
+
+    private PredicateVariableSlot GetPredicateVariableSlot(SemanticSymbol variable)
+    {
+        EnsureLocal(variable);
+        return _locals.TryGetValue(variable, out var localSlot)
+            ? new PredicateVariableSlot(IsLocal: true, localSlot)
+            : new PredicateVariableSlot(
+                IsLocal: false,
+                GetGlobalSlot(variable, isExplicitlyTyped: false));
     }
 
     private void CompileLabeled(BoundLabeledStatement statement)
@@ -741,6 +784,11 @@ internal sealed class BytecodeCompiler
         public string? Label { get; } = label;
         public List<int> BreakJumps { get; } = [];
         public List<int> ContinueJumps { get; } = [];
+    }
+
+    private sealed class PredicateContext
+    {
+        public List<int> ReturnJumps { get; } = [];
     }
 
     private sealed class UnsupportedBytecodeException(string message) : Exception(message);

@@ -48,6 +48,9 @@ internal enum OpCode : byte
     EnumeratorCurrent,
     DisposeEnumerator,
     SwitchMatch,
+    BeginPredicate,
+    EndPredicate,
+    CapturePredicateReturn,
     CheckCancellation,
     Jump,
     Leave,
@@ -95,6 +98,8 @@ internal sealed record CallSite(string Name, int ArgumentCount, IReadOnlyList<st
 internal sealed record MemberCallSite(string Name, int ArgumentCount, bool IsStatic);
 
 internal sealed record ParameterConversionSite(string Name, TypeSymbol Type);
+
+internal readonly record struct PredicateVariableSlot(bool IsLocal, int Slot);
 
 internal sealed record BytecodeCatchClause(IReadOnlyList<Type> Types, int ErrorSlot, int Start, int End);
 

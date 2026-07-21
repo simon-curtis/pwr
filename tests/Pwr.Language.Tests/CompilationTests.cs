@@ -771,7 +771,7 @@ public sealed class CompilationTests
         const string source = """
             function Convert-Value {
                 param([Parameter(ValueFromPipeline = $true, Mandatory = $true)][int]$Value)
-                switch (0) { { $false } { } }
+                trap { }
                 return $Value * 2
             }
             @(1, 2, 3) | Convert-Value
@@ -795,7 +795,7 @@ public sealed class CompilationTests
         const string source = """
             function Copy-Value {
                 param([Parameter(ValueFromPipeline = $true)][int]$Value)
-                switch (0) { { $false } { } }
+                trap { }
                 return $Value
             }
             Get-Lazy | Copy-Value | Select-First
@@ -1313,7 +1313,7 @@ public sealed class CompilationTests
             TypeSymbol.Int,
             parameters: [new CommandParameter("Count", TypeSymbol.Int, Position: 0)]);
 
-        var result = Compilation.CreateScript("switch (0) { { $false } { } }; Convert-Test '7'")
+        var result = Compilation.CreateScript("trap { }; Convert-Test '7'")
             .Evaluate(session);
 
         await Assert.That(result.Diagnostics).IsEmpty();
@@ -1356,7 +1356,7 @@ public sealed class CompilationTests
     {
         const string source = """
             function Convert-Int([int]$value) {
-                switch (0) { { $false } { } }
+                trap { }
                 return $value + 1
             }
             Convert-Int '41'
@@ -1478,7 +1478,7 @@ public sealed class CompilationTests
         const string source = """
             function Get-Label {
                 param([Parameter(Mandatory = $true)][Alias('Label')][string]$Name)
-                switch (0) { { $false } { } }
+                trap { }
                 return $Name
             }
             Get-Label -Lab value
@@ -1680,7 +1680,7 @@ public sealed class CompilationTests
                 param(
                     [Parameter(ParameterSetName = 'ByName', Mandatory = $true)][string]$Name,
                     [Parameter(ParameterSetName = 'ById', Mandatory = $true)][int]$Id)
-                switch (0) { { $false } { } }
+                trap { }
                 return $Id
             }
             Select-Target -Id 42
@@ -2002,7 +2002,7 @@ public sealed class CompilationTests
     {
         var session = new EvaluationSession();
         const string source = """
-            switch (0) { { $false } { } }
+            trap { }
             try { throw 'failure' }
             catch [System.Exception] { 'caught' }
             finally { $done = $true }
@@ -2185,7 +2185,7 @@ public sealed class CompilationTests
     public async Task Evaluate_RuntimeFailureFallbackHasCatchAndFinallyParity()
     {
         const string source = """
-            switch (0) { { $false } { } }
+            trap { }
             try { 1 / 0 }
             catch [System.DivideByZeroException] { $_.FullyQualifiedErrorId }
             finally { $fallbackDone = $true }
@@ -2375,7 +2375,7 @@ public sealed class CompilationTests
     }
 
     [Test]
-    public async Task Evaluate_SwitchPredicateScriptblockUsesInterpreterFallback()
+    public async Task Evaluate_SwitchPredicateScriptblockRunsInBytecode()
     {
         const string source = """
             switch (@('a', 'b')) {
@@ -2387,12 +2387,12 @@ public sealed class CompilationTests
         var result = Compilation.CreateScript(source).Evaluate();
 
         await Assert.That(result.Diagnostics).IsEmpty();
-        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
-        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)"a", "match"]);
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"a", "match"]);
     }
 
     [Test]
-    public async Task Evaluate_InterpreterSwitchPreservesOutputBeforeBreakAndLabeledContinue()
+    public async Task Evaluate_PredicateSwitchPreservesOutputBeforeBreakAndLabeledContinue()
     {
         const string source = """
             :scan switch (@(1, 2, 3)) {
@@ -2405,8 +2405,8 @@ public sealed class CompilationTests
         var result = Compilation.CreateScript(source).Evaluate();
 
         await Assert.That(result.Diagnostics).IsEmpty();
-        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
-        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)"one", "two"]);
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"one", "two"]);
     }
 
     [Test]
@@ -2531,7 +2531,7 @@ public sealed class CompilationTests
     {
         const string source = """
             function Get-Value([int]$Base, [int]$Value = $Base + 1) {
-                switch (0) { { $false } { } }
+                trap { }
                 return $Value
             }
             Get-Value 41
@@ -2746,7 +2746,7 @@ public sealed class CompilationTests
             function Test-Value(
                 [int]$Defaulted = (Get-Default),
                 [ValidateRange(1, 2)][int]$Supplied) {
-                switch (0) { { $false } { } }
+                trap { }
                 return 'invoked'
             }
             Test-Value -Supplied 9

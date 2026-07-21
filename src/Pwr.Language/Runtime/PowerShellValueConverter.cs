@@ -42,7 +42,7 @@ internal static class PowerShellValueConverter
         if (targetType == typeof(object) || value is not null && targetType.IsInstanceOfType(value)) return value;
         if (value is null) return targetType.IsValueType ? Activator.CreateInstance(targetType) : null;
         if (targetType == typeof(string)) return Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
-        if (targetType == typeof(bool)) return ConvertToBoolean(value);
+        if (targetType == typeof(bool)) return IsTrue(value);
         if (targetType.IsArray) return ConvertToArray(value, targetType.GetElementType()!);
         if (targetType.IsEnum)
         {
@@ -68,7 +68,7 @@ internal static class PowerShellValueConverter
         }
     }
 
-    private static bool ConvertToBoolean(object? value) => value switch
+    public static bool IsTrue(object? value) => value switch
     {
         null => false,
         bool boolean => boolean,
@@ -87,7 +87,7 @@ internal static class PowerShellValueConverter
         ICollection collection => collection.Count switch
         {
             0 => false,
-            1 => ConvertToBoolean(collection.Cast<object?>().Single()),
+            1 => IsTrue(collection.Cast<object?>().Single()),
             _ => true,
         },
         _ => true,

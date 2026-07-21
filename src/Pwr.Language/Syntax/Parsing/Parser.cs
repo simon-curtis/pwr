@@ -1019,6 +1019,17 @@ internal sealed class Parser : IDisposable
             case SyntaxKind.OpenParenthesisToken:
                 var open = NextToken();
                 var expression = ParseExpression();
+                if (Current.Kind == SyntaxKind.CommaToken)
+                {
+                    var elements = new List<ExpressionSyntax> { expression };
+                    var commas = new List<SyntaxToken>();
+                    while (Current.Kind == SyntaxKind.CommaToken)
+                    {
+                        commas.Add(NextToken());
+                        elements.Add(ParseExpression());
+                    }
+                    expression = new CommaExpressionSyntax(elements, commas);
+                }
                 var close = MatchToken(SyntaxKind.CloseParenthesisToken);
                 return new ParenthesizedExpressionSyntax(open, expression, close);
             case SyntaxKind.TrueKeyword:

@@ -2,6 +2,7 @@
 title: Lower predicate switch clauses to bytecode
 label: wayfinder:task
 status: open
+assignee: codex
 blocked_by:
   - Catch filtered script and runtime failures
 ---

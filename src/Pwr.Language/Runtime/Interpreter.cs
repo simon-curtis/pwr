@@ -10,6 +10,7 @@ namespace Pwr.Language.Runtime;
 internal sealed class Interpreter(BoundProgram program, EvaluationSession session)
 {
     private readonly Stack<ScriptThrowException> _caughtExceptions = [];
+    private readonly Stack<List<object?>> _outputCaptures = [];
     private int _protectedDepth;
     private readonly Dictionary<string, BoundFunctionDeclaration> _functions =
         program.Statements.OfType<BoundFunctionDeclaration>().ToDictionary(
@@ -181,7 +182,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         BoundAssignmentExpression assignment => EvaluateAssignment(assignment),
         BoundPostfixUnaryExpression postfix => EvaluatePostfix(postfix),
         BoundPipelineExpression pipeline => EvaluatePipeline(pipeline),
-        BoundScriptBlockExpression scriptBlock => new Func<object?>(() => EvaluateStatement(scriptBlock.Body)),
+        BoundScriptBlockExpression scriptBlock => new Func<object?>(() => EvaluateScriptBlock(scriptBlock.Body)),
         BoundTypeExpression type => type.Type.ClrType,
         BoundCastExpression cast => ConvertValue(EvaluateExpression(cast.Expression), cast.Type.ClrType),
         BoundIndexExpression index => EvaluateIndex(index),
@@ -285,7 +286,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 {
                     foreach (var clause in statement.Clauses)
                     {
-                        if (!SwitchMatcher.IsMatch(input.Current, EvaluateExpression(clause.Label!), options))
+                        var isMatch = clause.Label is BoundScriptBlockExpression predicate
+                            ? PowerShellValueConverter.IsTrue(EvaluateScriptBlock(predicate.Body))
+                            : SwitchMatcher.IsMatch(input.Current, EvaluateExpression(clause.Label!), options);
+                        if (!isMatch)
                         {
                             continue;
                         }
@@ -323,9 +327,14 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             if (child is not (BoundVariableDeclaration or BoundAssignmentStatement or
                 BoundFunctionDeclaration or BoundBreakStatement or BoundContinueStatement))
             {
-                AppendSwitchOutput(output, value);
+                AppendCapturedOrSwitchOutput(output, value);
             }
         }
+    }
+
+    private void AppendCapturedOrSwitchOutput(List<object?> switchOutput, object? value)
+    {
+        AppendSwitchOutput(_outputCaptures.TryPeek(out var capture) ? capture : switchOutput, value);
     }
 
     private static void AppendSwitchOutput(List<object?> output, object? value)
@@ -333,6 +342,39 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         if (value is null) return;
         if (value is string || value is not IEnumerable enumerable) output.Add(value);
         else output.AddRange(enumerable.Cast<object?>());
+    }
+
+    private object? EvaluateScriptBlock(BoundBlockStatement body)
+    {
+        var output = new List<object?>();
+        var savedVariables = BoundVariableWrites.Collect(body)
+            .Select(variable => variable.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                name => name,
+                name => session.Variables.GetValueOrDefault(name),
+                StringComparer.OrdinalIgnoreCase);
+        _outputCaptures.Push(output);
+        try
+        {
+            try
+            {
+                _ = EvaluateStatement(body);
+            }
+            catch (ReturnSignal signal)
+            {
+                AppendSwitchOutput(output, signal.Value);
+            }
+            return CollapseOutput(output);
+        }
+        finally
+        {
+            _ = _outputCaptures.Pop();
+            foreach (var (name, state) in savedVariables)
+            {
+                RestoreRuntimeVariable(name, state);
+            }
+        }
     }
 
     private object? EvaluateTry(BoundTryStatement statement)
@@ -704,9 +746,13 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 BoundFunctionDeclaration or BoundBreakStatement or BoundContinueStatement))
             {
                 result = statementResult;
+                if (_outputCaptures.TryPeek(out var capture))
+                {
+                    AppendSwitchOutput(capture, statementResult);
+                }
             }
         }
-        return result;
+        return _outputCaptures.Count == 0 ? result : null;
     }
 
     private System.Collections.Hashtable EvaluateHashtable(BoundHashtableExpression expression)
@@ -866,13 +912,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
     private static bool MatchesLabel(string? signalLabel, string? loopLabel) =>
         signalLabel is null || loopLabel is not null && signalLabel.Equals(loopLabel, StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsTrue(object? value) => value switch
-    {
-        null => false,
-        bool boolean => boolean,
-        string text => text.Length != 0,
-        _ => true,
-    };
+    private static bool IsTrue(object? value) => PowerShellValueConverter.IsTrue(value);
 
     private sealed class BreakSignal(string? label) : Exception
     {

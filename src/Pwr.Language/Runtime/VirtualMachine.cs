@@ -104,6 +104,7 @@ internal sealed class VirtualMachine
         var instructionPointer = 0;
         var cancellationToken = _session.CancellationToken;
         var caughtExceptions = new Stack<CaughtExceptionContext>();
+        var predicates = new Stack<PredicateExecutionContext>();
         PendingTransfer? pendingTransfer = null;
         var shouldReturn = false;
         var returnValue = VmValue.Null;
@@ -129,6 +130,7 @@ internal sealed class VirtualMachine
             }
 
             pendingTransfer = transfer.Parent;
+            CleanupPredicates(transfer.Kind == TransferKind.Jump ? transfer.Target : -1);
             switch (transfer.Kind)
             {
                 case TransferKind.Jump:
@@ -241,6 +243,24 @@ internal sealed class VirtualMachine
             }
         }
 
+        void CleanupPredicates(int target)
+        {
+            while (predicates.TryPeek(out var predicate) && !predicate.Contains(target))
+            {
+                RestorePredicate(predicates.Pop());
+            }
+        }
+
+        static void RestorePredicate(PredicateExecutionContext predicate)
+        {
+            for (var index = 0; index < predicate.Slots.Length; index++)
+            {
+                var slot = predicate.Slots[index];
+                if (slot.IsLocal) predicate.Locals[slot.Slot] = predicate.SavedValues[index];
+                else predicate.Globals[slot.Slot] = predicate.SavedValues[index];
+            }
+        }
+
         while ((uint)instructionPointer < (uint)instructions.Length)
         {
             var instructionIndex = instructionPointer;
@@ -272,7 +292,14 @@ internal sealed class VirtualMachine
                         break;
                     case OpCode.SetResult:
                         result = Materialize(stack.Pop(), currentProgram, globals);
-                        if (isEntryPoint) AppendSuccessOutput(result.ToObject());
+                        if (predicates.TryPeek(out var activePredicate))
+                        {
+                            AppendOutput(activePredicate.Output, result.ToObject());
+                        }
+                        else if (isEntryPoint)
+                        {
+                            AppendSuccessOutput(result.ToObject());
+                        }
                         break;
                     case OpCode.Unary:
                         stack.Push(ApplyUnary(stack.Pop(), (BytecodeUnaryOperator)instruction.Operand));
@@ -345,6 +372,41 @@ internal sealed class VirtualMachine
                         var switchValue = stack.Pop().ToObject();
                         stack.Push(VmValue.FromBoolean(SwitchMatcher.IsMatch(
                             switchValue, switchLabel, (SwitchMatchOptions)instruction.Data!)));
+                        break;
+                    case OpCode.BeginPredicate:
+                        var predicateSlots = (PredicateVariableSlot[])instruction.Data!;
+                        var savedValues = new VmValue[predicateSlots.Length];
+                        for (var predicateIndex = 0; predicateIndex < predicateSlots.Length; predicateIndex++)
+                        {
+                            var slot = predicateSlots[predicateIndex];
+                            savedValues[predicateIndex] = slot.IsLocal ? locals[slot.Slot] : globals[slot.Slot];
+                        }
+                        predicates.Push(new PredicateExecutionContext(
+                            instructionPointer,
+                            instruction.Operand,
+                            predicateSlots,
+                            savedValues,
+                            locals,
+                            globals,
+                            []));
+                        break;
+                    case OpCode.EndPredicate:
+                        if (!predicates.TryPop(out var completedPredicate))
+                        {
+                            throw new InvalidOperationException(
+                                "A predicate completed without an active predicate region.");
+                        }
+                        RestorePredicate(completedPredicate);
+                        stack.Push(VmValue.FromObject(CollapseOutput(completedPredicate.Output)));
+                        break;
+                    case OpCode.CapturePredicateReturn:
+                        if (!predicates.TryPeek(out var returningPredicate))
+                        {
+                            throw new InvalidOperationException(
+                                "A predicate return occurred without an active predicate region.");
+                        }
+                        AppendOutput(returningPredicate.Output,
+                            Materialize(stack.Pop(), currentProgram, globals).ToObject());
                         break;
                     case OpCode.CheckCancellation:
                         cancellationToken.ThrowIfCancellationRequested();
@@ -603,18 +665,23 @@ internal sealed class VirtualMachine
 
     private void AppendSuccessOutput(object? value)
     {
+        AppendOutput(_successOutput, value);
+    }
+
+    private static void AppendOutput(List<object?> output, object? value)
+    {
         switch (value)
         {
             case null:
                 return;
             case string:
-                _successOutput.Add(value);
+                output.Add(value);
                 return;
             case IEnumerable enumerable:
-                _successOutput.AddRange(enumerable.Cast<object?>());
+                output.AddRange(enumerable.Cast<object?>());
                 return;
             default:
-                _successOutput.Add(value);
+                output.Add(value);
                 return;
         }
     }
@@ -954,6 +1021,18 @@ internal sealed class VirtualMachine
         BytecodeCatchClause Clause,
         ScriptThrowException Exception);
 
+    private sealed record PredicateExecutionContext(
+        int Start,
+        int End,
+        PredicateVariableSlot[] Slots,
+        VmValue[] SavedValues,
+        VmValue[] Locals,
+        VmValue[] Globals,
+        List<object?> Output)
+    {
+        public bool Contains(int instruction) => instruction >= Start && instruction < End;
+    }
+
     private enum VmValueKind : byte
     {
         Null,
@@ -1028,8 +1107,8 @@ internal sealed class VirtualMachine
         {
             VmValueKind.Null => false,
             VmValueKind.Boolean => _integer != 0,
-            VmValueKind.Object when _object is string text => text.Length != 0,
-            _ => true,
+            VmValueKind.Integer => _integer != 0,
+            _ => PowerShellValueConverter.IsTrue(_object),
         };
 
         public bool Equals(VmValue other) => _kind == other._kind && _kind switch
