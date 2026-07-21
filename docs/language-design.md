@@ -292,6 +292,22 @@ and exits the switch, and labels can target either the switch or an enclosing
 loop. Predicate scriptblock clauses use the interpreter fallback, which shares
 the same collection, output, automatic-variable, and control-flow rules.
 
+Exception lowering records source-independent try, typed-catch, and finally
+ranges on each bytecode function. A single VM transfer mechanism handles
+normal region exit, `return`, labelled and unlabelled `break`/`continue`,
+explicit `throw`, rethrow, runtime failure, and cancellation. Before a transfer
+reaches its destination, every exited `finally` range runs from inner to outer;
+a nested region inside a running `finally` preserves the suspended outer
+transfer. Explicit throws select the first compatible catch by their PowerShell
+exception type (preserving a thrown exception object's concrete type), while an
+untyped catch is the fallback and runtime and
+cancellation exceptions bypass catches but still run cleanup. Uncaught script
+throws become error output at the evaluation boundary. Tail-call lowering is
+disabled inside protected and handler bodies, and the session flushes globals
+after the unwind even when cancellation propagates. The tree-interpreter path
+uses the same typed-catch, rethrow, error-output, and finally rules when another
+unsupported construct requires fallback.
+
 Script attributes such as `[CmdletBinding()]` and parameter attributes such as
 `[Parameter()]` and validation annotations are distinct from type constraints.
 Attribute names and argument expressions remain directly queryable, while a

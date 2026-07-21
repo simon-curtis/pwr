@@ -546,13 +546,13 @@ public sealed class CompilationTests
     [Test]
     public async Task CompileBytecode_ReportsUnsupportedConstructWithoutSourceError()
     {
-        using var compilation = Compilation.CreateScript("try { 42 } finally { $done = $true }");
+        using var compilation = Compilation.CreateScript("trap { 42 }");
 
         var compiled = compilation.CompileBytecode();
 
         await Assert.That(compiled.Succeeded).IsFalse();
         await Assert.That(compiled.Diagnostics).IsEmpty();
-        await Assert.That(compiled.UnsupportedFeature).Contains("TryStatement");
+        await Assert.That(compiled.UnsupportedFeature).Contains("TrapStatement");
     }
 
     [Test]
@@ -771,7 +771,8 @@ public sealed class CompilationTests
         const string source = """
             function Convert-Value {
                 param([Parameter(ValueFromPipeline = $true, Mandatory = $true)][int]$Value)
-                try { return $Value * 2 } finally { $finished = $true }
+                switch (0) { { $false } { } }
+                return $Value * 2
             }
             @(1, 2, 3) | Convert-Value
             """;
@@ -794,7 +795,8 @@ public sealed class CompilationTests
         const string source = """
             function Copy-Value {
                 param([Parameter(ValueFromPipeline = $true)][int]$Value)
-                try { return $Value } finally { $finished = $true }
+                switch (0) { { $false } { } }
+                return $Value
             }
             Get-Lazy | Copy-Value | Select-First
             """;
@@ -1311,7 +1313,7 @@ public sealed class CompilationTests
             TypeSymbol.Int,
             parameters: [new CommandParameter("Count", TypeSymbol.Int, Position: 0)]);
 
-        var result = Compilation.CreateScript("try { Convert-Test '7' } finally { $done = $true }")
+        var result = Compilation.CreateScript("switch (0) { { $false } { } }; Convert-Test '7'")
             .Evaluate(session);
 
         await Assert.That(result.Diagnostics).IsEmpty();
@@ -1354,7 +1356,8 @@ public sealed class CompilationTests
     {
         const string source = """
             function Convert-Int([int]$value) {
-                try { return $value + 1 } finally { $finished = $true }
+                switch (0) { { $false } { } }
+                return $value + 1
             }
             Convert-Int '41'
             """;
@@ -1475,7 +1478,8 @@ public sealed class CompilationTests
         const string source = """
             function Get-Label {
                 param([Parameter(Mandatory = $true)][Alias('Label')][string]$Name)
-                try { return $Name } finally { $finished = $true }
+                switch (0) { { $false } { } }
+                return $Name
             }
             Get-Label -Lab value
             """;
@@ -1676,7 +1680,8 @@ public sealed class CompilationTests
                 param(
                     [Parameter(ParameterSetName = 'ByName', Mandatory = $true)][string]$Name,
                     [Parameter(ParameterSetName = 'ById', Mandatory = $true)][int]$Id)
-                try { return $Id } finally { $finished = $true }
+                switch (0) { { $false } { } }
+                return $Id
             }
             Select-Target -Id 42
             """;
@@ -1852,7 +1857,7 @@ public sealed class CompilationTests
     }
 
     [Test]
-    public async Task Evaluate_RemainingStructuredControlFlow_ExecutesBoundNodes()
+    public async Task Evaluate_StructuredControlFlow_ExecutesThroughBytecode()
     {
         const string source = """
             $result = 0
@@ -1867,7 +1872,174 @@ public sealed class CompilationTests
 
         await Assert.That(result.Diagnostics).IsEmpty();
         await Assert.That(result.Value).IsEqualTo(42L);
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+    }
+
+    [Test]
+    public async Task Evaluate_TryCatchFinallyRunsThroughBytecode()
+    {
+        const string source = """
+            try {
+                'try'
+                throw 'failure'
+            } catch {
+                'catch'
+            } finally {
+                'finally'
+            }
+            'after'
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo(
+            [(object?)"try", "catch", "finally", "after"]);
+        await Assert.That(result.ErrorOutput).IsEmpty();
+    }
+
+    [Test]
+    public async Task Evaluate_TypedCatchSelectsPowerShellExceptionTypeInBytecode()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Get-Exception",
+            _ => CommandResult.FromOutput(new ArgumentException("bad")),
+            TypeSymbol.Any);
+        const string source = """
+            try { throw 'failure' }
+            catch [System.Int64] { 'integer' }
+            catch [System.String] { 'string' }
+            catch [System.Exception] { 'exception' }
+            try { throw (Get-Exception) }
+            catch [System.ArgumentException] { 'argument' }
+            catch [System.Exception] { 'base-exception' }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo("argument");
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"exception", "argument"]);
+    }
+
+    [Test]
+    public async Task Evaluate_ReturnRunsNestedFinallyBlocksInBytecode()
+    {
+        var marks = new List<long>();
+        var session = new EvaluationSession();
+        session.RegisterCommand("Mark", context =>
+        {
+            marks.Add((long)context.Arguments[0]!);
+            return CommandResult.FromOutput();
+        });
+        const string source = """
+            function Get-Answer {
+                try { return 42 }
+                finally {
+                    try { Mark 1 }
+                    finally { Mark 2 }
+                }
+            }
+            Get-Answer
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(42L);
+        await Assert.That(marks).IsEquivalentTo([1L, 2L]);
+    }
+
+    [Test]
+    public async Task Evaluate_BreakAndContinueRunFinallyInBytecode()
+    {
+        const string source = """
+            $value = 0
+            foreach ($item in @(1, 2, 3)) {
+                try {
+                    if ($item -eq 1) { continue }
+                    if ($item -eq 2) { break }
+                } finally {
+                    $value = $value + 10
+                }
+            }
+            $value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(20L);
+    }
+
+    [Test]
+    public async Task Evaluate_RethrowRunsFinallyAndReportsError()
+    {
+        const string source = """
+            try {
+                try { throw 'failure' }
+                catch { 'caught'; throw }
+                finally { 'inner-finally' }
+            } finally { 'outer-finally' }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo(
+            [(object?)"caught", "inner-finally", "outer-finally"]);
+        await Assert.That(result.ErrorOutput).IsEquivalentTo(["failure"]);
+    }
+
+    [Test]
+    public async Task Evaluate_TryFallbackHandlesTypedCatchAndFinally()
+    {
+        var session = new EvaluationSession();
+        const string source = """
+            switch (0) { { $false } { } }
+            try { throw 'failure' }
+            catch [System.Exception] { 'caught' }
+            finally { $done = $true }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
         await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsEqualTo("caught");
+        await Assert.That(result.ErrorOutput).IsEmpty();
+        var cleanup = Compilation.CreateScript("$done").Evaluate(session);
+        await Assert.That((bool)cleanup.Value!).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_CancellationRunsFinallyAndPersistsCleanup()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var session = new EvaluationSession { CancellationToken = cancellation.Token };
+        var wasCanceled = false;
+
+        try
+        {
+            _ = Compilation.CreateScript("$done = $false; try { while ($true) {} } finally { $done = $true }")
+                .Evaluate(session);
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        await Assert.That(wasCanceled).IsTrue();
+        session.CancellationToken = CancellationToken.None;
+        var cleanup = Compilation.CreateScript("$done").Evaluate(session);
+        await Assert.That((bool)cleanup.Value!).IsTrue();
     }
 
     [Test]
@@ -2150,7 +2322,8 @@ public sealed class CompilationTests
     {
         const string source = """
             function Get-Value([int]$Base, [int]$Value = $Base + 1) {
-                try { return $Value } finally { $finished = $true }
+                switch (0) { { $false } { } }
+                return $Value
             }
             Get-Value 41
             """;
@@ -2364,7 +2537,8 @@ public sealed class CompilationTests
             function Test-Value(
                 [int]$Defaulted = (Get-Default),
                 [ValidateRange(1, 2)][int]$Supplied) {
-                try { return 'invoked' } finally { $finished = $true }
+                switch (0) { { $false } { } }
+                return 'invoked'
             }
             Test-Value -Supplied 9
             """;

@@ -50,7 +50,10 @@ internal enum OpCode : byte
     SwitchMatch,
     CheckCancellation,
     Jump,
+    Leave,
     JumpIfFalse,
+    Throw,
+    EndFinally,
     Call,
     TailCall,
     TailCallSession,
@@ -93,6 +96,26 @@ internal sealed record MemberCallSite(string Name, int ArgumentCount, bool IsSta
 
 internal sealed record ParameterConversionSite(string Name, TypeSymbol Type);
 
+internal sealed record BytecodeCatchClause(IReadOnlyList<Type> Types, int Start, int End);
+
+internal sealed record BytecodeExceptionRegion(
+    int TryStart,
+    int TryEnd,
+    IReadOnlyList<BytecodeCatchClause> Catches,
+    int? FinallyStart,
+    int? FinallyEnd)
+{
+    public bool Contains(int instruction) =>
+        instruction >= TryStart && instruction < TryEnd ||
+        Catches.Any(clause => instruction >= clause.Start && instruction < clause.End) ||
+        FinallyStart is { } start && FinallyEnd is { } end && instruction >= start && instruction < end;
+
+    public bool IsInTry(int instruction) => instruction >= TryStart && instruction < TryEnd;
+
+    public bool IsInFinally(int instruction) =>
+        FinallyStart is { } start && FinallyEnd is { } end && instruction >= start && instruction < end;
+}
+
 internal sealed class BytecodeFunction(
     string name,
     Instruction[] instructions,
@@ -107,7 +130,8 @@ internal sealed class BytecodeFunction(
     IReadOnlyList<bool>? valueFromPipelineParameters = null,
     IReadOnlyList<bool>? valueFromPipelineByPropertyNameParameters = null,
     IReadOnlyList<IReadOnlyList<ParameterValidationMetadata>>? parameterValidations = null,
-    IReadOnlyList<int>? parameterSuppliedSlots = null)
+    IReadOnlyList<int>? parameterSuppliedSlots = null,
+    IReadOnlyList<BytecodeExceptionRegion>? exceptionRegions = null)
 {
     public string Name { get; } = name;
     public Instruction[] Instructions { get; } = instructions;
@@ -132,6 +156,7 @@ internal sealed class BytecodeFunction(
             [], parameterNames.Count).ToArray();
     public IReadOnlyList<int> ParameterSuppliedSlots { get; } = parameterSuppliedSlots ??
         Enumerable.Repeat(-1, parameterNames.Count).ToArray();
+    public IReadOnlyList<BytecodeExceptionRegion> ExceptionRegions { get; } = exceptionRegions ?? [];
     public IReadOnlyList<RuntimeParameterMetadata> RuntimeParameters { get; } = parameterNames.Select((name, index) =>
         new RuntimeParameterMetadata(
             name,

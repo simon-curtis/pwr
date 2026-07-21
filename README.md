@@ -126,9 +126,14 @@ Exact, wildcard, and regular-expression `switch` statements lower to bytecode,
 including case sensitivity, collection input, per-item defaults, all matching
 clauses, scoped `$_`/`$PSItem`, labels, and switch-local `break`/`continue`.
 Predicate scriptblock clauses intentionally retain the tree-interpreter path.
-`try`/`catch`/`finally` also temporarily uses that fallback. The REPL
-buffers parser-incomplete input and displays a continuation prompt for
-multi-line submissions.
+`try`/`catch`/`finally` and `throw` lower to bytecode exception regions. Typed
+catches select the PowerShell exception type, uncaught throws write error output, and
+`finally` runs on normal completion, rethrow, cancellation, `return`, and
+labelled or unlabelled `break`/`continue`. Nested regions unwind from inner to
+outer; tail-position calls protected by a region remain ordinary calls so their
+cleanup cannot be skipped. Session globals are committed after cleanup even
+when cancellation escapes. The REPL buffers parser-incomplete input and
+displays a continuation prompt for multi-line submissions.
 
 `EvaluationSession.RegisterCommand()` lets a host install commands without
 moving command behavior into the parser or binder. PWR includes initial

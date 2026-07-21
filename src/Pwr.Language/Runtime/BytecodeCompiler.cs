@@ -15,7 +15,10 @@ internal sealed class BytecodeCompiler
     private readonly bool _functionMode;
     private readonly SemanticSymbol? _functionSymbol;
     private readonly IReadOnlySet<SemanticSymbol> _tailCallableFunctions;
+    private readonly List<BytecodeExceptionRegion> _exceptionRegions = [];
     private int _localCount;
+    private int _exceptionDepth;
+    private int _finallyDepth;
 
     private BytecodeCompiler(
         Dictionary<string, int>? globalSlots = null,
@@ -91,7 +94,8 @@ internal sealed class BytecodeCompiler
                     declaration.Parameters.Select(parameter =>
                         parameter.ValueFromPipelineByPropertyName).ToArray(),
                     declaration.Parameters.Select(parameter => parameter.Validations).ToArray(),
-                    suppliedSlots));
+                    suppliedSlots,
+                    functionCompiler._exceptionRegions.ToArray()));
             }
 
             var mainCompiler = new BytecodeCompiler(globalSlots, globals);
@@ -104,7 +108,8 @@ internal sealed class BytecodeCompiler
             }
             mainCompiler.Emit(OpCode.Return);
             var entryPoint = new BytecodeFunction(
-                "<script>", mainCompiler._instructions.ToArray(), [], [], mainCompiler._localCount, TypeSymbol.Any);
+                "<script>", mainCompiler._instructions.ToArray(), [], [], mainCompiler._localCount, TypeSymbol.Any,
+                exceptionRegions: mainCompiler._exceptionRegions.ToArray());
             bytecode = new BytecodeProgram(entryPoint, functions, globals.ToArray());
             reason = null;
             return true;
@@ -164,14 +169,21 @@ internal sealed class BytecodeCompiler
             case BoundSwitchStatement switchStatement:
                 CompileSwitch(switchStatement, null);
                 return;
+            case BoundTryStatement tryStatement:
+                CompileTry(tryStatement);
+                return;
+            case BoundThrowStatement throwStatement:
+                if (throwStatement.Expression is not null) CompileExpression(throwStatement.Expression);
+                Emit(OpCode.Throw, throwStatement.Expression is null ? 0 : 1);
+                return;
             case BoundLabeledStatement labeled:
                 CompileLabeled(labeled);
                 return;
             case BoundBreakStatement breakStatement:
-                CurrentLoop(breakStatement.Label).BreakJumps.Add(Emit(OpCode.Jump));
+                CurrentLoop(breakStatement.Label).BreakJumps.Add(Emit(OpCode.Leave));
                 return;
             case BoundContinueStatement continueStatement:
-                CurrentLoop(continueStatement.Label).ContinueJumps.Add(Emit(OpCode.Jump));
+                CurrentLoop(continueStatement.Label).ContinueJumps.Add(Emit(OpCode.Leave));
                 return;
             case BoundReturnStatement returnStatement:
                 if (returnStatement.Expression is BoundCallExpression call && GetTailCallKind(call) is { } tailCall)
@@ -191,6 +203,43 @@ internal sealed class BytecodeCompiler
             default:
                 throw Unsupported(statement, statement.Kind.ToString());
         }
+    }
+
+    private void CompileTry(BoundTryStatement statement)
+    {
+        var tryStart = _instructions.Count;
+        _exceptionDepth++;
+        CompileStatement(statement.Body);
+        _exceptionDepth--;
+        var leaves = new List<int> { Emit(OpCode.Leave) };
+        var tryEnd = _instructions.Count;
+        var catches = new List<BytecodeCatchClause>();
+        foreach (var clause in statement.Catches)
+        {
+            var start = _instructions.Count;
+            _exceptionDepth++;
+            CompileStatement(clause.Body);
+            _exceptionDepth--;
+            leaves.Add(Emit(OpCode.Leave));
+            var end = _instructions.Count;
+            catches.Add(new BytecodeCatchClause(clause.Types.Select(type => type.ClrType).ToArray(), start, end));
+        }
+
+        int? finallyStart = null;
+        int? finallyEnd = null;
+        if (statement.FinallyBody is not null)
+        {
+            finallyStart = _instructions.Count;
+            _finallyDepth++;
+            CompileStatement(statement.FinallyBody);
+            _finallyDepth--;
+            Emit(OpCode.EndFinally);
+            finallyEnd = _instructions.Count;
+        }
+        var regionEnd = _instructions.Count;
+        foreach (var leave in leaves) Patch(leave, regionEnd);
+        _exceptionRegions.Add(new BytecodeExceptionRegion(
+            tryStart, tryEnd, catches, finallyStart, finallyEnd));
     }
 
     private void CompileIf(BoundIfStatement statement)
@@ -451,7 +500,8 @@ internal sealed class BytecodeCompiler
 
     private OpCode? GetTailCallKind(BoundCallExpression call)
     {
-        if (_functionSymbol is null || call.Function?.Kind != SemanticSymbolKind.Function) return null;
+        if (_exceptionDepth != 0 || _finallyDepth != 0 ||
+            _functionSymbol is null || call.Function?.Kind != SemanticSymbolKind.Function) return null;
         return _tailCallableFunctions.Contains(call.Function) ? OpCode.TailCall : OpCode.TailCallSession;
     }
 

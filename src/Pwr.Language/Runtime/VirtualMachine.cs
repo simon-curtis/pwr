@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using Pwr.Language.Semantics;
 
 namespace Pwr.Language.Runtime;
@@ -66,9 +67,21 @@ internal sealed class VirtualMachine
             return NumericBytecodeInterpreter.Execute(
                 _program, _numericProgram, _session, _successOutput);
         }
-        var result = ExecuteFunction(_program, _program.EntryPoint, [], [], isEntryPoint: true);
-        _globalState.Flush(_program, _globals);
-        _globalState.Commit();
+        VmValue result;
+        try
+        {
+            result = ExecuteFunction(_program, _program.EntryPoint, [], [], isEntryPoint: true);
+        }
+        catch (ScriptThrowException exception)
+        {
+            _session.ReportError(ScriptThrowException.Format(exception.Value));
+            result = VmValue.Null;
+        }
+        finally
+        {
+            _globalState.Flush(_program, _globals);
+            _globalState.Commit();
+        }
         return result.ToObject();
     }
 
@@ -90,6 +103,11 @@ internal sealed class VirtualMachine
         var result = VmValue.Null;
         var instructionPointer = 0;
         var cancellationToken = _session.CancellationToken;
+        var caughtExceptions = new Stack<CaughtExceptionContext>();
+        PendingTransfer? pendingTransfer = null;
+        var shouldReturn = false;
+        var returnValue = VmValue.Null;
+        Exception? escapedException = null;
 
         VmValue Complete(VmValue value)
         {
@@ -101,221 +119,334 @@ internal sealed class VirtualMachine
             return value;
         }
 
+        void DispatchTransfer(PendingTransfer transfer)
+        {
+            if (transfer.NextFinally < transfer.FinallyTargets.Length)
+            {
+                pendingTransfer = transfer with { NextFinally = transfer.NextFinally + 1 };
+                instructionPointer = transfer.FinallyTargets[transfer.NextFinally];
+                return;
+            }
+
+            pendingTransfer = transfer.Parent;
+            switch (transfer.Kind)
+            {
+                case TransferKind.Jump:
+                    if (transfer.CatchClause is not null && transfer.Exception is ScriptThrowException caught)
+                    {
+                        caughtExceptions.Push(new CaughtExceptionContext(transfer.CatchClause, caught));
+                    }
+                    instructionPointer = transfer.Target;
+                    break;
+                case TransferKind.Return:
+                    shouldReturn = true;
+                    returnValue = transfer.Value;
+                    break;
+                case TransferKind.Exception:
+                    escapedException = transfer.Exception;
+                    break;
+            }
+        }
+
+        void BeginTransfer(PendingTransfer transfer, int source)
+        {
+            var parent = pendingTransfer is not null && transfer.Kind == TransferKind.Jump && transfer.Target >= 0 &&
+                function.ExceptionRegions.Any(region =>
+                    region.IsInFinally(source) && region.IsInFinally(transfer.Target))
+                ? pendingTransfer
+                : null;
+            while (caughtExceptions.TryPeek(out var caught) &&
+                (transfer.Target < 0 || transfer.Target < caught.Clause.Start || transfer.Target >= caught.Clause.End))
+            {
+                _ = caughtExceptions.Pop();
+            }
+
+            var finalizers = function.ExceptionRegions
+                .Where(region => region.Contains(source) && !region.IsInFinally(source) &&
+                    region.FinallyStart is not null &&
+                    (transfer.Target < 0 || !region.Contains(transfer.Target)))
+                .OrderBy(region => (region.FinallyEnd ?? 0) - (region.FinallyStart ?? 0) +
+                    region.TryEnd - region.TryStart)
+                .Select(region => region.FinallyStart!.Value)
+                .ToArray();
+            DispatchTransfer(transfer with { FinallyTargets = finalizers, NextFinally = 0, Parent = parent });
+        }
+
+        void BeginExceptionTransfer(Exception exception, int source)
+        {
+            BytecodeCatchClause? catchClause = null;
+            if (exception is ScriptThrowException scriptException)
+            {
+                var exceptionType = scriptException.Value is Exception thrownException
+                    ? thrownException.GetType()
+                    : scriptException.GetType();
+                catchClause = function.ExceptionRegions
+                    .Where(region => region.IsInTry(source))
+                    .OrderBy(region => region.TryEnd - region.TryStart)
+                    .SelectMany(region => region.Catches)
+                    .FirstOrDefault(clause => clause.Types.Count == 0 || clause.Types.Any(type =>
+                        type.IsAssignableFrom(exceptionType)));
+            }
+            BeginTransfer(new PendingTransfer(
+                catchClause is null ? TransferKind.Exception : TransferKind.Jump,
+                catchClause?.Start ?? -1,
+                VmValue.Null,
+                exception,
+                catchClause,
+                [],
+                0,
+                null), source);
+        }
+
         while ((uint)instructionPointer < (uint)instructions.Length)
         {
+            var instructionIndex = instructionPointer;
             var instruction = instructions[instructionPointer++];
-            switch (instruction.Code)
+            try
             {
-                case OpCode.PushConstant:
-                    stack.Push(VmValue.FromObject(instruction.Data));
-                    break;
-                case OpCode.LoadGlobal:
-                    stack.Push(globals[instruction.Operand]);
-                    break;
-                case OpCode.StoreGlobal:
-                    globals[instruction.Operand] = stack.Pop();
-                    break;
-                case OpCode.LoadLocal:
-                    stack.Push(locals[instruction.Operand]);
-                    break;
-                case OpCode.StoreLocal:
-                    locals[instruction.Operand] = stack.Pop();
-                    break;
-                case OpCode.Duplicate:
-                    stack.Push(stack.Peek());
-                    break;
-                case OpCode.Pop:
-                    _ = stack.Pop();
-                    break;
-                case OpCode.SetResult:
-                    result = Materialize(stack.Pop(), currentProgram, globals);
-                    if (isEntryPoint) AppendSuccessOutput(result.ToObject());
-                    break;
-                case OpCode.Unary:
-                    stack.Push(ApplyUnary(stack.Pop(), (BytecodeUnaryOperator)instruction.Operand));
-                    break;
-                case OpCode.Binary:
-                    var right = stack.Pop();
-                    var left = stack.Pop();
-                    stack.Push(ApplyBinary(left, (BytecodeBinaryOperator)instruction.Operand, right));
-                    break;
-                case OpCode.Convert:
-                    stack.Push(VmValue.FromObject(ConvertValue(stack.Pop().ToObject(), (Type)instruction.Data!)));
-                    break;
-                case OpCode.ConvertParameter:
-                    var conversionSite = (ParameterConversionSite)instruction.Data!;
-                    var unconverted = stack.Pop().ToObject();
-                    if (!PowerShellValueConverter.TryConvert(unconverted, conversionSite.Type, out var converted))
-                    {
-                        _session.ReportError(PowerShellValueConverter.CreateBindingError(
-                            "function", function.Name, conversionSite.Name, unconverted, conversionSite.Type));
-                        return Complete(VmValue.Null);
-                    }
-                    stack.Push(VmValue.FromObject(converted));
-                    break;
-                case OpCode.BuildArray:
-                    stack.Push(VmValue.FromObject(PopArguments(ref stack, instruction.Operand)));
-                    break;
-                case OpCode.BuildHashtable:
-                    stack.Push(VmValue.FromObject(BuildHashtable(ref stack, (string[])instruction.Data!)));
-                    break;
-                case OpCode.GetIndex:
-                    var index = stack.Pop().ToObject();
-                    stack.Push(VmValue.FromObject(GetIndex(stack.Pop().ToObject(), index)));
-                    break;
-                case OpCode.GetMember:
-                    stack.Push(VmValue.FromObject(GetMember(
-                        stack.Pop().ToObject(), (string)instruction.Data!, isStatic: false)));
-                    break;
-                case OpCode.GetStaticMember:
-                    stack.Push(VmValue.FromObject(GetMember(
-                        stack.Pop().ToObject(), (string)instruction.Data!, isStatic: true)));
-                    break;
-                case OpCode.InvokeMember:
-                    var memberSite = (MemberCallSite)instruction.Data!;
-                    var memberArguments = PopArguments(ref stack, memberSite.ArgumentCount);
-                    var receiver = stack.Pop().ToObject();
-                    stack.Push(VmValue.FromObject(InvokeBestMethod(receiver, memberSite, memberArguments)));
-                    break;
-                case OpCode.InvokeDelegate:
-                    var delegateArguments = PopArguments(ref stack, instruction.Operand);
-                    stack.Push(VmValue.FromObject(
-                        stack.Pop().ToObject() is Delegate callable ? callable.DynamicInvoke(delegateArguments) : null));
-                    break;
-                case OpCode.GetEnumerator:
-                    stack.Push(VmValue.FromObject((stack.Pop().ToObject() as IEnumerable)?.GetEnumerator()));
-                    break;
-                case OpCode.GetSwitchEnumerator:
-                    stack.Push(VmValue.FromObject(SwitchMatcher.GetInputEnumerator(stack.Pop().ToObject())));
-                    break;
-                case OpCode.EnumeratorMoveNext:
-                    stack.Push(VmValue.FromBoolean(
-                        stack.Pop().ToObject() is IEnumerator enumerator && enumerator.MoveNext()));
-                    break;
-                case OpCode.EnumeratorCurrent:
-                    stack.Push(VmValue.FromObject((stack.Pop().ToObject() as IEnumerator)?.Current));
-                    break;
-                case OpCode.DisposeEnumerator:
-                    (stack.Pop().ToObject() as IDisposable)?.Dispose();
-                    break;
-                case OpCode.SwitchMatch:
-                    var switchLabel = stack.Pop().ToObject();
-                    var switchValue = stack.Pop().ToObject();
-                    stack.Push(VmValue.FromBoolean(SwitchMatcher.IsMatch(
-                        switchValue, switchLabel, (SwitchMatchOptions)instruction.Data!)));
-                    break;
-                case OpCode.CheckCancellation:
-                    cancellationToken.ThrowIfCancellationRequested();
-                    break;
-                case OpCode.Jump:
-                    if (instruction.Operand < instructionPointer && cancellationToken.CanBeCanceled)
-                    {
+                switch (instruction.Code)
+                {
+                    case OpCode.PushConstant:
+                        stack.Push(VmValue.FromObject(instruction.Data));
+                        break;
+                    case OpCode.LoadGlobal:
+                        stack.Push(globals[instruction.Operand]);
+                        break;
+                    case OpCode.StoreGlobal:
+                        globals[instruction.Operand] = stack.Pop();
+                        break;
+                    case OpCode.LoadLocal:
+                        stack.Push(locals[instruction.Operand]);
+                        break;
+                    case OpCode.StoreLocal:
+                        locals[instruction.Operand] = stack.Pop();
+                        break;
+                    case OpCode.Duplicate:
+                        stack.Push(stack.Peek());
+                        break;
+                    case OpCode.Pop:
+                        _ = stack.Pop();
+                        break;
+                    case OpCode.SetResult:
+                        result = Materialize(stack.Pop(), currentProgram, globals);
+                        if (isEntryPoint) AppendSuccessOutput(result.ToObject());
+                        break;
+                    case OpCode.Unary:
+                        stack.Push(ApplyUnary(stack.Pop(), (BytecodeUnaryOperator)instruction.Operand));
+                        break;
+                    case OpCode.Binary:
+                        var right = stack.Pop();
+                        var left = stack.Pop();
+                        stack.Push(ApplyBinary(left, (BytecodeBinaryOperator)instruction.Operand, right));
+                        break;
+                    case OpCode.Convert:
+                        stack.Push(VmValue.FromObject(ConvertValue(stack.Pop().ToObject(), (Type)instruction.Data!)));
+                        break;
+                    case OpCode.ConvertParameter:
+                        var conversionSite = (ParameterConversionSite)instruction.Data!;
+                        var unconverted = stack.Pop().ToObject();
+                        if (!PowerShellValueConverter.TryConvert(unconverted, conversionSite.Type, out var converted))
+                        {
+                            _session.ReportError(PowerShellValueConverter.CreateBindingError(
+                                "function", function.Name, conversionSite.Name, unconverted, conversionSite.Type));
+                            return Complete(VmValue.Null);
+                        }
+                        stack.Push(VmValue.FromObject(converted));
+                        break;
+                    case OpCode.BuildArray:
+                        stack.Push(VmValue.FromObject(PopArguments(ref stack, instruction.Operand)));
+                        break;
+                    case OpCode.BuildHashtable:
+                        stack.Push(VmValue.FromObject(BuildHashtable(ref stack, (string[])instruction.Data!)));
+                        break;
+                    case OpCode.GetIndex:
+                        var index = stack.Pop().ToObject();
+                        stack.Push(VmValue.FromObject(GetIndex(stack.Pop().ToObject(), index)));
+                        break;
+                    case OpCode.GetMember:
+                        stack.Push(VmValue.FromObject(GetMember(
+                            stack.Pop().ToObject(), (string)instruction.Data!, isStatic: false)));
+                        break;
+                    case OpCode.GetStaticMember:
+                        stack.Push(VmValue.FromObject(GetMember(
+                            stack.Pop().ToObject(), (string)instruction.Data!, isStatic: true)));
+                        break;
+                    case OpCode.InvokeMember:
+                        var memberSite = (MemberCallSite)instruction.Data!;
+                        var memberArguments = PopArguments(ref stack, memberSite.ArgumentCount);
+                        var receiver = stack.Pop().ToObject();
+                        stack.Push(VmValue.FromObject(InvokeBestMethod(receiver, memberSite, memberArguments)));
+                        break;
+                    case OpCode.InvokeDelegate:
+                        var delegateArguments = PopArguments(ref stack, instruction.Operand);
+                        stack.Push(VmValue.FromObject(
+                            stack.Pop().ToObject() is Delegate callable ? callable.DynamicInvoke(delegateArguments) : null));
+                        break;
+                    case OpCode.GetEnumerator:
+                        stack.Push(VmValue.FromObject((stack.Pop().ToObject() as IEnumerable)?.GetEnumerator()));
+                        break;
+                    case OpCode.GetSwitchEnumerator:
+                        stack.Push(VmValue.FromObject(SwitchMatcher.GetInputEnumerator(stack.Pop().ToObject())));
+                        break;
+                    case OpCode.EnumeratorMoveNext:
+                        stack.Push(VmValue.FromBoolean(
+                            stack.Pop().ToObject() is IEnumerator enumerator && enumerator.MoveNext()));
+                        break;
+                    case OpCode.EnumeratorCurrent:
+                        stack.Push(VmValue.FromObject((stack.Pop().ToObject() as IEnumerator)?.Current));
+                        break;
+                    case OpCode.DisposeEnumerator:
+                        (stack.Pop().ToObject() as IDisposable)?.Dispose();
+                        break;
+                    case OpCode.SwitchMatch:
+                        var switchLabel = stack.Pop().ToObject();
+                        var switchValue = stack.Pop().ToObject();
+                        stack.Push(VmValue.FromBoolean(SwitchMatcher.IsMatch(
+                            switchValue, switchLabel, (SwitchMatchOptions)instruction.Data!)));
+                        break;
+                    case OpCode.CheckCancellation:
                         cancellationToken.ThrowIfCancellationRequested();
-                    }
-                    instructionPointer = instruction.Operand;
-                    break;
-                case OpCode.JumpIfFalse:
-                    if (!stack.Pop().IsTrue()) instructionPointer = instruction.Operand;
-                    break;
-                case OpCode.Call:
-                    var callSite = (CallSite)instruction.Data!;
-                    var callArguments = PopArguments(ref stack, callSite.ArgumentCount);
-                    stack.Push(InvokeCall(
-                        currentProgram,
-                        globals,
-                        callSite,
-                        callArguments,
-                        [],
-                        hasPipelineInput: false,
-                        preserveStream: false));
-                    break;
-                case OpCode.TailCall:
-                    var tailCallSite = (CallSite)instruction.Data!;
-                    if (!currentProgram.Functions.TryGetValue(tailCallSite.Name, out var tailFunction))
-                    {
-                        throw new InvalidOperationException(
-                            $"Tail-call target '{tailCallSite.Name}' is not part of the current bytecode program.");
-                    }
-                    if (locals.Length < tailFunction.LocalCount) Array.Resize(ref locals, tailFunction.LocalCount);
-                    stack.EnsureCapacity(Math.Max(tailFunction.Instructions.Length, 8));
-                    if (!stack.RebindTailArguments(
-                        tailFunction,
-                        locals,
-                        tailCallSite.ParameterNames,
-                        tailCallSite.ArgumentCount,
-                        out var bindingError))
-                    {
-                        _session.ReportError(bindingError!);
-                        return Complete(VmValue.Null);
-                    }
-                    cancellationToken.ThrowIfCancellationRequested();
-                    function = tailFunction;
-                    instructions = function.Instructions;
-                    instructionPointer = 0;
-                    break;
-                case OpCode.TailCallSession:
-                    var sessionTailSite = (CallSite)instruction.Data!;
-                    if (!_session.TryGetFunction(sessionTailSite.Name, out var sessionTailFunction))
-                    {
-                        _session.ReportError($"Function '{sessionTailSite.Name}' is no longer available.");
-                        return Complete(VmValue.Null);
-                    }
-                    if (locals.Length < sessionTailFunction.Function.LocalCount)
-                    {
-                        Array.Resize(ref locals, sessionTailFunction.Function.LocalCount);
-                    }
-                    stack.EnsureCapacity(Math.Max(sessionTailFunction.Function.Instructions.Length, 8));
-                    if (!stack.RebindTailArguments(
-                        sessionTailFunction.Function,
-                        locals,
-                        sessionTailSite.ParameterNames,
-                        sessionTailSite.ArgumentCount,
-                        out var sessionBindingError))
-                    {
-                        _session.ReportError(sessionBindingError!);
-                        return Complete(VmValue.Null);
-                    }
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (!ReferenceEquals(currentProgram, sessionTailFunction.Program))
-                    {
-                        _globalState.Flush(currentProgram, globals);
-                        currentProgram = sessionTailFunction.Program;
-                        globals = _globalState.GetGlobals(currentProgram);
-                        _globalState.Reload(currentProgram, globals);
-                    }
-                    function = sessionTailFunction.Function;
-                    instructions = function.Instructions;
-                    instructionPointer = 0;
-                    break;
-                case OpCode.CallStream:
-                    var streamSite = (CallSite)instruction.Data!;
-                    var streamArguments = PopArguments(ref stack, streamSite.ArgumentCount);
-                    stack.Push(InvokeCall(
-                        currentProgram,
-                        globals,
-                        streamSite,
-                        streamArguments,
-                        [],
-                        hasPipelineInput: false,
-                        preserveStream: true));
-                    break;
-                case OpCode.PipeCall:
-                    var pipelineSite = (CallSite)instruction.Data!;
-                    var pipelineArguments = PopArguments(ref stack, pipelineSite.ArgumentCount);
-                    var pipelineInput = EnumeratePipelineInput(stack.Pop().ToObject());
-                    stack.Push(InvokeCall(
-                        currentProgram,
-                        globals,
-                        pipelineSite,
-                        pipelineArguments,
-                        pipelineInput,
-                        hasPipelineInput: true, preserveStream: true));
-                    break;
-                case OpCode.Return:
-                    return Complete(isEntryPoint ? result : stack.Pop());
-                default:
-                    throw new InvalidOperationException($"Unknown bytecode operation {instruction.Code}.");
+                        break;
+                    case OpCode.Jump:
+                        if (instruction.Operand < instructionPointer && cancellationToken.CanBeCanceled)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                        }
+                        instructionPointer = instruction.Operand;
+                        break;
+                    case OpCode.Leave:
+                        BeginTransfer(new PendingTransfer(
+                            TransferKind.Jump, instruction.Operand, VmValue.Null, null, null, [], 0, null), instructionIndex);
+                        break;
+                    case OpCode.JumpIfFalse:
+                        if (!stack.Pop().IsTrue()) instructionPointer = instruction.Operand;
+                        break;
+                    case OpCode.Throw:
+                        throw instruction.Operand == 0 && caughtExceptions.TryPeek(out var caught)
+                            ? caught.Exception
+                            : new ScriptThrowException(instruction.Operand == 0 ? null : stack.Pop().ToObject());
+                    case OpCode.EndFinally:
+                        if (pendingTransfer is null)
+                        {
+                            throw new InvalidOperationException("A finally block completed without an active transfer.");
+                        }
+                        DispatchTransfer(pendingTransfer);
+                        break;
+                    case OpCode.Call:
+                        var callSite = (CallSite)instruction.Data!;
+                        var callArguments = PopArguments(ref stack, callSite.ArgumentCount);
+                        stack.Push(InvokeCall(
+                            currentProgram,
+                            globals,
+                            callSite,
+                            callArguments,
+                            [],
+                            hasPipelineInput: false,
+                            preserveStream: false));
+                        break;
+                    case OpCode.TailCall:
+                        var tailCallSite = (CallSite)instruction.Data!;
+                        if (!currentProgram.Functions.TryGetValue(tailCallSite.Name, out var tailFunction))
+                        {
+                            throw new InvalidOperationException(
+                                $"Tail-call target '{tailCallSite.Name}' is not part of the current bytecode program.");
+                        }
+                        if (locals.Length < tailFunction.LocalCount) Array.Resize(ref locals, tailFunction.LocalCount);
+                        stack.EnsureCapacity(Math.Max(tailFunction.Instructions.Length, 8));
+                        if (!stack.RebindTailArguments(
+                            tailFunction,
+                            locals,
+                            tailCallSite.ParameterNames,
+                            tailCallSite.ArgumentCount,
+                            out var bindingError))
+                        {
+                            _session.ReportError(bindingError!);
+                            return Complete(VmValue.Null);
+                        }
+                        cancellationToken.ThrowIfCancellationRequested();
+                        function = tailFunction;
+                        instructions = function.Instructions;
+                        instructionPointer = 0;
+                        break;
+                    case OpCode.TailCallSession:
+                        var sessionTailSite = (CallSite)instruction.Data!;
+                        if (!_session.TryGetFunction(sessionTailSite.Name, out var sessionTailFunction))
+                        {
+                            _session.ReportError($"Function '{sessionTailSite.Name}' is no longer available.");
+                            return Complete(VmValue.Null);
+                        }
+                        if (locals.Length < sessionTailFunction.Function.LocalCount)
+                        {
+                            Array.Resize(ref locals, sessionTailFunction.Function.LocalCount);
+                        }
+                        stack.EnsureCapacity(Math.Max(sessionTailFunction.Function.Instructions.Length, 8));
+                        if (!stack.RebindTailArguments(
+                            sessionTailFunction.Function,
+                            locals,
+                            sessionTailSite.ParameterNames,
+                            sessionTailSite.ArgumentCount,
+                            out var sessionBindingError))
+                        {
+                            _session.ReportError(sessionBindingError!);
+                            return Complete(VmValue.Null);
+                        }
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!ReferenceEquals(currentProgram, sessionTailFunction.Program))
+                        {
+                            _globalState.Flush(currentProgram, globals);
+                            currentProgram = sessionTailFunction.Program;
+                            globals = _globalState.GetGlobals(currentProgram);
+                            _globalState.Reload(currentProgram, globals);
+                        }
+                        function = sessionTailFunction.Function;
+                        instructions = function.Instructions;
+                        instructionPointer = 0;
+                        break;
+                    case OpCode.CallStream:
+                        var streamSite = (CallSite)instruction.Data!;
+                        var streamArguments = PopArguments(ref stack, streamSite.ArgumentCount);
+                        stack.Push(InvokeCall(
+                            currentProgram,
+                            globals,
+                            streamSite,
+                            streamArguments,
+                            [],
+                            hasPipelineInput: false,
+                            preserveStream: true));
+                        break;
+                    case OpCode.PipeCall:
+                        var pipelineSite = (CallSite)instruction.Data!;
+                        var pipelineArguments = PopArguments(ref stack, pipelineSite.ArgumentCount);
+                        var pipelineInput = EnumeratePipelineInput(stack.Pop().ToObject());
+                        stack.Push(InvokeCall(
+                            currentProgram,
+                            globals,
+                            pipelineSite,
+                            pipelineArguments,
+                            pipelineInput,
+                            hasPipelineInput: true, preserveStream: true));
+                        break;
+                    case OpCode.Return:
+                        BeginTransfer(new PendingTransfer(
+                            TransferKind.Return,
+                            -1,
+                            isEntryPoint ? result : stack.Pop(),
+                            null,
+                            null,
+                            [],
+                            0,
+                            null), instructionIndex);
+                        break;
+                    default:
+                        throw new InvalidOperationException($"Unknown bytecode operation {instruction.Code}.");
+                }
             }
+            catch (Exception exception)
+            {
+                BeginExceptionTransfer(exception, instructionIndex);
+            }
+            if (shouldReturn) return Complete(returnValue);
+            if (escapedException is not null) ExceptionDispatchInfo.Capture(escapedException).Throw();
         }
         return Complete(result);
     }
@@ -737,6 +868,27 @@ internal sealed class VirtualMachine
         }
         return Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture);
     }
+
+    private enum TransferKind : byte
+    {
+        Jump,
+        Return,
+        Exception,
+    }
+
+    private sealed record PendingTransfer(
+        TransferKind Kind,
+        int Target,
+        VmValue Value,
+        Exception? Exception,
+        BytecodeCatchClause? CatchClause,
+        int[] FinallyTargets,
+        int NextFinally,
+        PendingTransfer? Parent);
+
+    private sealed record CaughtExceptionContext(
+        BytecodeCatchClause Clause,
+        ScriptThrowException Exception);
 
     private enum VmValueKind : byte
     {

@@ -1,7 +1,8 @@
 ---
 title: Lower try catch and finally to bytecode
 label: wayfinder:task
-status: open
+status: closed
+assignee: codex
 blocked_by:
   - Lower switch statements to bytecode
 ---

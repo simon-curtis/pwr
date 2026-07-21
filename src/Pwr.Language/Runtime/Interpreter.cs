@@ -7,6 +7,7 @@ namespace Pwr.Language.Runtime;
 
 internal sealed class Interpreter(BoundProgram program, EvaluationSession session)
 {
+    private readonly Stack<ScriptThrowException> _caughtExceptions = [];
     private readonly Dictionary<string, BoundFunctionDeclaration> _functions =
         program.Statements.OfType<BoundFunctionDeclaration>().ToDictionary(
             function => function.Function.Name,
@@ -42,6 +43,11 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         catch (ExitSignal signal)
         {
             return signal.Value;
+        }
+        catch (ScriptThrowException exception)
+        {
+            session.ReportError(ScriptThrowException.Format(exception.Value));
+            return null;
         }
     }
 
@@ -105,8 +111,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             case BoundTryStatement tryStatement:
                 return EvaluateTry(tryStatement);
             case BoundThrowStatement throwStatement:
-                throw new ThrowSignal(throwStatement.Expression is null
-                    ? null : EvaluateExpression(throwStatement.Expression));
+                throw throwStatement.Expression is null && _caughtExceptions.TryPeek(out var caught)
+                    ? caught
+                    : new ScriptThrowException(throwStatement.Expression is null
+                        ? null : EvaluateExpression(throwStatement.Expression));
             case BoundExitStatement exitStatement:
                 throw new ExitSignal(exitStatement.Expression is null
                     ? 0L : EvaluateExpression(exitStatement.Expression));
@@ -325,14 +333,23 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         {
             return EvaluateStatement(statement.Body);
         }
-        catch (ThrowSignal signal)
+        catch (ScriptThrowException signal)
         {
-            var valueType = signal.Value?.GetType();
+            var exceptionType = signal.Value is Exception exception
+                ? exception.GetType()
+                : signal.GetType();
             var clause = statement.Catches.FirstOrDefault(candidate => candidate.Types.Count == 0 ||
-                candidate.Types.Any(type => type.ClrType.IsAssignableFrom(signal.GetType()) ||
-                    valueType is not null && type.ClrType.IsAssignableFrom(valueType)));
+                candidate.Types.Any(type => type.ClrType.IsAssignableFrom(exceptionType)));
             if (clause is null) throw;
-            return EvaluateStatement(clause.Body);
+            _caughtExceptions.Push(signal);
+            try
+            {
+                return EvaluateStatement(clause.Body);
+            }
+            finally
+            {
+                _ = _caughtExceptions.Pop();
+            }
         }
         finally
         {
@@ -801,11 +818,6 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         public string? Label { get; } = label;
     }
     private sealed class ReturnSignal(object? value) : Exception
-    {
-        public object? Value { get; } = value;
-    }
-
-    private sealed class ThrowSignal(object? value) : Exception
     {
         public object? Value { get; } = value;
     }
