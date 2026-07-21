@@ -673,8 +673,13 @@ internal sealed class BytecodeCompiler
 
     private void EnsureLocal(SemanticSymbol variable)
     {
-        if (_functionMode && !_locals.ContainsKey(variable)) _locals.Add(variable, _localCount++);
+        if (_functionMode && !IsExplicitNonLocal(variable.Name) && !_locals.ContainsKey(variable))
+            _locals.Add(variable, _localCount++);
     }
+
+    private static bool IsExplicitNonLocal(string name) =>
+        name.StartsWith("$global:", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("$script:", StringComparison.OrdinalIgnoreCase);
 
     private void EmitStore(SemanticSymbol variable, bool isExplicitlyTyped, Semantics.TypeSymbol storedType)
     {
@@ -691,10 +696,11 @@ internal sealed class BytecodeCompiler
         bool isExplicitlyTyped,
         Semantics.TypeSymbol? storedType = null)
     {
+        var name = NormalizeExplicitScope(variable.Name);
         var type = variable.Type == Semantics.TypeSymbol.Any && storedType is not null
             ? storedType
             : variable.Type;
-        if (_globalSlots.TryGetValue(variable.Name, out var slot))
+        if (_globalSlots.TryGetValue(name, out var slot))
         {
             var existing = _globals[slot];
             if (isExplicitlyTyped && !existing.IsExplicitlyTyped ||
@@ -708,9 +714,20 @@ internal sealed class BytecodeCompiler
             return slot;
         }
         slot = _globals.Count;
-        _globalSlots.Add(variable.Name, slot);
-        _globals.Add(new VariableOperand(variable.Name, type, isExplicitlyTyped));
+        _globalSlots.Add(name, slot);
+        _globals.Add(new VariableOperand(name, type, isExplicitlyTyped));
         return slot;
+    }
+
+    private static string NormalizeExplicitScope(string name)
+    {
+        var separator = name.IndexOf(':');
+        if (separator <= 0) return name;
+        var prefix = name[..separator].TrimStart('$');
+        return prefix.Equals("global", StringComparison.OrdinalIgnoreCase) ||
+            prefix.Equals("script", StringComparison.OrdinalIgnoreCase)
+            ? "$" + name[(separator + 1)..].TrimStart('$')
+            : name;
     }
 
     private LoopContext PushLoop(string? label)

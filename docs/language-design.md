@@ -336,6 +336,43 @@ retain explicit constant expressions, and named blocks expose ordinary block
 statements to semantic analysis and linting rather than hiding their bodies in
 token groups.
 
+## Module and scope runtime
+
+The runtime session owns a global `RuntimeScope` and `AsyncLocal` active and
+module-publication scope chains. Variable lookup walks parents; explicit
+`global:`, `script:`, `local:`, and `private:` qualifiers select their declared
+target. Bytecode canonicalizes non-local global slots so qualified writes and
+ordinary reads share state, while interpreter fallback uses the same session
+scope accessors. Persisted bytecode functions retain their owning module scope,
+so invocation can enter isolated state without copying private values into the
+caller. Script and function publication scopes separately model local module
+imports without adding allocations to ordinary function calls.
+
+`ModuleRuntime` separates discovery, initialization, and publication. Ordered
+module roots use host filesystem casing rules; semantic-version directories are
+selected highest-first subject to minimum, maximum, or exact constraints.
+Canonical identities deduplicate imports, per-identity gates provide
+exactly-once concurrent initialization, and an async-local dependency chain
+rejects cycles without confusing independent imports. Failed initialization is
+not published and can be retried.
+
+Manifest parsing is deliberately not script evaluation. Its constrained reader
+accepts literals, arrays, and nested data tables needed by module metadata and
+rejects executable subexpressions. Every manifest-relative component is checked
+component-by-component after link resolution to keep it within the module root.
+Script modules and nested scripts share one module scope; arbitrary `.dll`
+modules are rejected until a public PWR adapter contract exists.
+
+Publication records exported functions, aliases, and variables plus its caller
+scope. Unqualified lookup walks imports newest-first and honors visibility,
+prefixes, and no-clobber; `ModuleName\\CommandName` remains deterministic.
+Autoload consults a shared, thread-safe export catalog only after registered and
+native command lookup fails, observes `$PSModuleAutoLoadingPreference`, and
+caches negative results. Import, removal, force reload, and module-path changes
+invalidate the relevant session cache. Running frames retain direct function
+and scope references, so removal invalidates future lookup without corrupting
+in-flight execution.
+
 Core CLR types, arrays, and PowerShell-style generic names resolve in the
 compiler without requiring a host-specific semantic resolver. Script-block
 parameter blocks may be followed by a same-line statement, and the format

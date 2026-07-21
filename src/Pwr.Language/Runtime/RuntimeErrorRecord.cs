@@ -80,4 +80,18 @@ internal static class RuntimeErrorFactory
             "ParameterBindingException",
             RuntimeErrorCategory.InvalidArgument),
         ErrorTerminationKind.Statement);
+
+    public static ScriptThrowException InvalidOperation(string message) => ScriptThrowException.FromError(
+        RuntimeErrorRecord.FromException(
+            new InvalidOperationException(message),
+            "InvalidOperation",
+            RuntimeErrorCategory.InvalidOperation),
+        ErrorTerminationKind.Statement);
+
+    public static ScriptThrowException CommandNotFound(string message) => ScriptThrowException.FromError(
+        RuntimeErrorRecord.FromException(
+            new InvalidOperationException(message),
+            "CommandNotFoundException",
+            RuntimeErrorCategory.ObjectNotFound),
+        ErrorTerminationKind.Statement);
 }

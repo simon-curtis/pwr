@@ -52,6 +52,9 @@ public sealed class Compilation : IDisposable
     public EvaluationResult Evaluate(EvaluationSession? session = null)
     {
         session ??= new EvaluationSession();
+        using var publicationScope = SyntaxTree.Text.FilePath is null
+            ? null
+            : session.EnterScriptPublicationScope(SyntaxTree.Text.FilePath);
         var errorStart = session.ErrorCount;
         var streamStart = session.GetStreamIndices();
         var diagnostics = new DiagnosticBag();

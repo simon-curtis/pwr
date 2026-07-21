@@ -36,6 +36,13 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
 
     public object? Evaluate()
     {
+        if (_functions.Count != 0 && BytecodeCompiler.TryCompile(
+            new BoundProgram(_functions.Values.Cast<BoundStatement>().ToArray(), []),
+            out var functionProgram,
+            out _))
+        {
+            session.RegisterFunctions(functionProgram!);
+        }
         try
         {
             return EvaluateStatements(program.Statements);
@@ -70,16 +77,16 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 return EvaluateStatements(block.Statements);
             case BoundVariableDeclaration declaration:
                 var initialValue = EvaluateExpression(declaration.Initializer);
-                session.Variables[declaration.Variable.Name] = new(
+                session.SetVariableState(declaration.Variable.Name, new(
                     declaration.Variable.Type,
                     true,
-                    initialValue);
+                    initialValue));
                 return null;
             case BoundAssignmentStatement assignment:
                 var assignedValue = EvaluateExpression(assignment.Expression);
                 if (assignment.OperatorKind != SyntaxKind.EqualsToken)
                 {
-                    var existingValue = session.Variables.GetValueOrDefault(assignment.Variable.Name)?.Value;
+                    var existingValue = session.GetVariableState(assignment.Variable.Name)?.Value;
                     assignedValue = ApplyBinary(existingValue, assignment.OperatorKind switch
                     {
                         SyntaxKind.PlusEqualsToken => SyntaxKind.PlusToken,
@@ -90,11 +97,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                             $"Unexpected assignment operator {assignment.OperatorKind}."),
                     }, assignedValue);
                 }
-                session.Variables[assignment.Variable.Name] = new(
+                session.SetVariableState(assignment.Variable.Name, new(
                     assignment.Variable.Type,
-                    session.Variables.TryGetValue(assignment.Variable.Name, out var existing) &&
-                        existing.IsExplicitlyTyped,
-                    assignedValue);
+                    session.GetVariableState(assignment.Variable.Name)?.IsExplicitlyTyped == true,
+                    assignedValue));
                 return null;
             case BoundExpressionStatement expression:
                 var expressionValue = EvaluateExpression(expression.Expression);
@@ -141,8 +147,9 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                     var defaultValue = metadata?.DefaultValue is null
                         ? null
                         : EvaluateExpression(metadata.DefaultValue);
-                    session.Variables.TryAdd(parameter.Name, new(
-                        parameter.Type, parameter.Type != TypeSymbol.Any, defaultValue));
+                    if (session.GetLocalVariableState(parameter.Name) is null)
+                        session.SetVariableState(parameter.Name, new(
+                            parameter.Type, parameter.Type != TypeSymbol.Any, defaultValue));
                 }
                 return null;
             case BoundUsingStatement:
@@ -228,7 +235,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         foreach (var value in values)
         {
             session.CancellationToken.ThrowIfCancellationRequested();
-            session.Variables[loop.Variable.Name] = new(loop.Variable.Type, false, value);
+            session.SetVariableState(loop.Variable.Name, new(loop.Variable.Type, false, value));
             try { result = EvaluateStatement(loop.Body); }
             catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label)) { continue; }
             catch (BreakSignal signal) when (MatchesLabel(signal.Label, label)) { break; }
@@ -273,7 +280,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             throw new InvalidOperationException($"Switch parameter '{unsupportedParameter}' is not supported.");
         }
         var output = new List<object?>();
-        var saved = session.Variables.GetValueOrDefault(statement.CurrentItem.Name);
+        var saved = session.GetLocalVariableState(statement.CurrentItem.Name);
         try
         {
             var input = SwitchMatcher.GetInputEnumerator(EvaluateExpression(statement.Condition));
@@ -281,7 +288,8 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             while (input.MoveNext())
             {
                 session.CancellationToken.ThrowIfCancellationRequested();
-                session.Variables[statement.CurrentItem.Name] = new(TypeSymbol.Any, false, input.Current);
+                session.SetVariableState(
+                    statement.CurrentItem.Name, new(TypeSymbol.Any, false, input.Current));
                 var matched = false;
                 try
                 {
@@ -314,8 +322,8 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         }
         finally
         {
-            if (saved is null) session.Variables.Remove(statement.CurrentItem.Name);
-            else session.Variables[statement.CurrentItem.Name] = saved;
+            if (saved is null) session.RemoveVariable(statement.CurrentItem.Name);
+            else session.SetVariableState(statement.CurrentItem.Name, saved);
         }
         return CollapseOutput(output);
     }
@@ -353,7 +361,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToDictionary(
                 name => name,
-                name => session.Variables.GetValueOrDefault(name),
+                name => session.GetLocalVariableState(name),
                 StringComparer.OrdinalIgnoreCase);
         _outputCaptures.Push(output);
         try
@@ -412,10 +420,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         var clause = statement.Catches.FirstOrDefault(candidate => candidate.Types.Count == 0 ||
             candidate.Types.Any(type => type.ClrType.IsAssignableFrom(signal.CatchType)));
         if (clause is null) throw signal;
-        var savedCurrentError = session.Variables.GetValueOrDefault("$_");
-        var savedPsItem = session.Variables.GetValueOrDefault("$PSItem");
-        session.Variables["$_"] = new(TypeSymbol.Any, false, signal.ErrorRecord);
-        session.Variables["$PSItem"] = new(TypeSymbol.Any, false, signal.ErrorRecord);
+        var savedCurrentError = session.GetLocalVariableState("$_");
+        var savedPsItem = session.GetLocalVariableState("$PSItem");
+        session.SetVariableState("$_", new(TypeSymbol.Any, false, signal.ErrorRecord));
+        session.SetVariableState("$PSItem", new(TypeSymbol.Any, false, signal.ErrorRecord));
         _caughtExceptions.Push(signal);
         try
         {
@@ -431,8 +439,8 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
 
     private void RestoreRuntimeVariable(string name, VariableState? state)
     {
-        if (state is null) session.Variables.Remove(name);
-        else session.Variables[name] = state;
+        if (state is null) session.RemoveVariable(name);
+        else session.SetVariableState(name, state);
     }
 
     private static bool IsRuntimeFailure(Exception exception) =>
@@ -591,6 +599,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         Dictionary<string, object?> parameterValues,
         bool usePositionalArguments)
     {
+        using var publicationScope = session.EnterFunctionPublicationScope(function.Function.Name);
         var supplied = function.Parameters.Select((parameter, index) =>
             parameterValues.ContainsKey(parameter.Name) ||
             usePositionalArguments && index < arguments.Length).ToArray();
@@ -615,7 +624,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         for (var index = 0; index < function.Parameters.Count; index++)
         {
             var parameter = function.Parameters[index];
-            saved[parameter.Name] = session.Variables.GetValueOrDefault(parameter.Name);
+            saved[parameter.Name] = session.GetLocalVariableState(parameter.Name);
         }
 
         try
@@ -656,10 +665,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                         $"Missing mandatory parameter '{parameter.Name}' for function '{function.Function.Name}'.");
                 }
                 _ = PowerShellValueConverter.TryConvert(null, parameter.Type, out var omittedValue);
-                session.Variables[parameter.Name] = new(
+                session.SetVariableState(parameter.Name, new(
                     parameter.Type,
                     parameter.Type != Semantics.TypeSymbol.Any,
-                    supplied[index] ? convertedArguments[index] : omittedValue);
+                    supplied[index] ? convertedArguments[index] : omittedValue));
             }
             for (var index = 0; index < function.Parameters.Count; index++)
             {
@@ -675,10 +684,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                     throw RuntimeErrorFactory.Binding(PowerShellValueConverter.CreateBindingError(
                         "function", function.Function.Name, parameter.Name, value, parameter.Type));
                 }
-                session.Variables[parameter.Name] = new(
+                session.SetVariableState(parameter.Name, new(
                     parameter.Type,
                     parameter.Type != Semantics.TypeSymbol.Any,
-                    converted);
+                    converted));
             }
             return EvaluateStatement(function.Body);
         }
@@ -692,11 +701,11 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             {
                 if (value is null)
                 {
-                    session.Variables.Remove(name);
+                    session.RemoveVariable(name);
                 }
                 else
                 {
-                    session.Variables[name] = value;
+                    session.SetVariableState(name, value);
                 }
             }
         }
@@ -862,7 +871,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
 
     private object? ReadTarget(BoundExpression target) => target switch
     {
-        BoundVariableExpression variable => session.Variables.GetValueOrDefault(variable.Variable.Name)?.Value,
+        BoundVariableExpression variable => session.GetVariable(variable.Variable.Name),
         BoundIndexExpression index => EvaluateIndex(index),
         BoundMemberAccessExpression member => EvaluateMemberAccess(member),
         _ => null,
@@ -873,10 +882,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         switch (target)
         {
             case BoundVariableExpression variable:
-                session.Variables[variable.Variable.Name] = new(
+                session.SetVariableState(variable.Variable.Name, new(
                     variable.Type,
-                    session.Variables.GetValueOrDefault(variable.Variable.Name)?.IsExplicitlyTyped ?? false,
-                    value);
+                    session.GetVariableState(variable.Variable.Name)?.IsExplicitlyTyped ?? false,
+                    value));
                 break;
             case BoundIndexExpression index:
                 var receiver = EvaluateExpression(index.Receiver);

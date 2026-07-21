@@ -58,7 +58,7 @@ WI-12 REPL/host compatibility and WI-13 quality gates apply to all│
 |---|---|---|---|
 | WI-01 | [Finish native predicate-switch bytecode](01-predicate-switch-bytecode.md) | Complete | Exception runtime |
 | WI-02 | [Add bounded asynchronous pipelines](02-bounded-async-pipelines.md) | Complete | Exception runtime |
-| WI-03 | [Implement modules and scope isolation](03-modules-and-scopes.md) | Ready | Exception runtime |
+| WI-03 | [Implement modules and scope isolation](03-modules-and-scopes.md) | Complete | Exception runtime |
 | WI-04 | [Implement providers and drives](04-providers-and-drives.md) | Blocked | WI-03 |
 | WI-05 | [Create the executable command compatibility ledger](05-command-compatibility-ledger.md) | Blocked | WI-03, WI-04 |
 | WI-06 | [Implement core object and stream commands](06-core-command-families.md) | Blocked | WI-02, WI-05 |

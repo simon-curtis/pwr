@@ -93,6 +93,9 @@ internal sealed class VirtualMachine
         IReadOnlyList<string?> parameterNames,
         bool isEntryPoint = false)
     {
+        using var publicationScope = isEntryPoint || !ImportsModule(function)
+            ? null
+            : _session.EnterFunctionPublicationScope(function.Name);
         var startingProgram = program;
         var startingGlobals = _globalState.GetGlobals(program);
         var currentProgram = program;
@@ -559,6 +562,16 @@ internal sealed class VirtualMachine
         return Complete(result);
     }
 
+    private static bool ImportsModule(BytecodeFunction function)
+    {
+        foreach (var instruction in function.Instructions)
+        {
+            if (instruction.Data is CallSite callSite &&
+                callSite.Name.Equals("Import-Module", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
     private VmValue InvokeCall(
         BytecodeProgram callingProgram,
         VmValue[] callingGlobals,
@@ -707,10 +720,28 @@ internal sealed class VirtualMachine
         IReadOnlyList<string?> parameterNames)
     {
         _globalState.Flush(callingProgram, callingGlobals);
-        var machine = new VirtualMachine(registered.Program, _session, null, _globalState);
-        var result = machine.ExecuteFunction(
-            registered.Program, registered.Function, arguments, parameterNames);
-        _globalState.Flush(registered.Program, machine._globals);
+        if (_session.IsActiveScope(registered.Owner))
+        {
+            var sameScopeMachine = new VirtualMachine(registered.Program, _session, null, _globalState);
+            var sameScopeResult = sameScopeMachine.ExecuteFunction(
+                registered.Program, registered.Function, arguments, parameterNames);
+            _globalState.Flush(registered.Program, sameScopeMachine._globals);
+            _session.SynchronizeExportedVariables(registered.Owner);
+            _globalState.Reload(callingProgram, callingGlobals);
+            return sameScopeResult;
+        }
+
+        _globalState.Commit();
+        VmValue result;
+        using (var scope = _session.EnterScope(registered.Owner))
+        {
+            var machine = new VirtualMachine(registered.Program, _session);
+            result = machine.ExecuteFunction(
+                registered.Program, registered.Function, arguments, parameterNames);
+            machine._globalState.Flush(registered.Program, machine._globals);
+            machine._globalState.Commit();
+        }
+        _session.SynchronizeExportedVariables(registered.Owner);
         _globalState.Reload(callingProgram, callingGlobals);
         return result;
     }

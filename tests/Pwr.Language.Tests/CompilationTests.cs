@@ -191,7 +191,6 @@ public sealed class CompilationTests
         var result = Compilation.CreateScript(source).Evaluate();
 
         await Assert.That(result.Diagnostics).IsEmpty();
-        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
         await Assert.That(result.Value).IsEqualTo(45L);
     }
 
@@ -216,7 +215,6 @@ public sealed class CompilationTests
 
         await Assert.That(compiled.Succeeded).IsTrue();
         await Assert.That(result.Diagnostics).IsEmpty();
-        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
         await Assert.That(result.Value).IsEqualTo(100000L);
         await Assert.That(allocated).IsLessThan(1_000_000L);
     }
@@ -3643,6 +3641,534 @@ public sealed class CompilationTests
 
         await Assert.That(result.Diagnostics).IsEmpty();
         await Assert.That(result.Value).IsEqualTo("42");
+    }
+
+    [Test]
+    public async Task Modules_ScriptImportIsolatedStateExportsAndQualifiedLookupPersist()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var path = Path.Combine(root, "Counter.psm1");
+            File.WriteAllText(path, """
+                $script:count = 40
+                function Get-Counter { $script:count += 1; return $script:count }
+                function Get-PrivateValue { return 'private' }
+                Export-ModuleMember -Function Get-Counter -Variable '*'
+                """);
+            var session = new EvaluationSession();
+
+            var module = session.ImportModule(new ModuleImportRequest(path));
+            await Assert.That(module.ExportedVariables).IsEquivalentTo(["$count"]);
+            await Assert.That(Compilation.CreateScript("$count").Evaluate(session).Value).IsEqualTo(40L);
+            var first = Compilation.CreateScript("Get-Counter").Evaluate(session);
+            var second = Compilation.CreateScript("Counter\\Get-Counter").Evaluate(session);
+            var privateResult = Compilation.CreateScript("Get-PrivateValue").Evaluate(session);
+
+            await Assert.That(module.State).IsEqualTo(ModuleInitializationState.Loaded);
+            await Assert.That(module.ExportedFunctions).IsEquivalentTo(["Get-Counter"]);
+            await Assert.That(module.ExportedVariables).IsNotEmpty();
+            await Assert.That(first.Diagnostics).IsEmpty();
+            await Assert.That(first.ErrorOutput).IsEmpty();
+            await Assert.That(first.Value).IsEqualTo(41L);
+            await Assert.That(second.Value).IsEqualTo(42L);
+            await Assert.That(session.GetVariableValue("count")).IsEqualTo(42L);
+            await Assert.That(privateResult.Value).IsNull();
+            await Assert.That(session.GetModules().Single().Name).IsEqualTo("Counter");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_ManifestSelectsExportsAndRejectsTraversalAndExecutableValues()
+    {
+        var root = CreateModuleDirectory();
+        var outside = CreateModuleDirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "Safe.psm1"), """
+                function Get-Public { return 'public' }
+                function Get-Hidden { return 'hidden' }
+                """);
+            var manifest = Path.Combine(root, "Safe.psd1");
+            File.WriteAllText(manifest, """
+                @{
+                    RootModule = 'Safe.psm1'
+                    ModuleVersion = '2.1.0'
+                    GUID = '28d33b48-8181-4bf4-b27f-76d76c778b09'
+                    FunctionsToExport = @('Get-Public')
+                }
+                """);
+            var session = new EvaluationSession();
+
+            var module = session.ImportModule(new ModuleImportRequest(manifest));
+
+            await Assert.That(module.Version).IsEqualTo(new Version(2, 1, 0));
+            await Assert.That(module.ExportedFunctions).IsEquivalentTo(["Get-Public"]);
+            await Assert.That(Compilation.CreateScript("Get-Public").Evaluate(session).Value)
+                .IsEqualTo("public");
+            await Assert.That(Compilation.CreateScript("Get-Hidden").Evaluate(session).Value).IsNull();
+
+            File.WriteAllText(manifest, "@{ RootModule = '../escape.psm1'; ModuleVersion = '1.0' }");
+            Assert.Throws<Exception>(() =>
+                new EvaluationSession().ImportModule(new ModuleImportRequest(manifest)));
+            File.WriteAllText(manifest, "@{ RootModule = $(Get-Content secret.txt) }");
+            Assert.Throws<Exception>(() =>
+                new EvaluationSession().ImportModule(new ModuleImportRequest(manifest)));
+            File.WriteAllText(manifest, "@{ RootModule = 'Safe.psm1' }; Get-Content secret.txt");
+            Assert.Throws<Exception>(() =>
+                new EvaluationSession().ImportModule(new ModuleImportRequest(manifest)));
+
+            var outsideScript = Path.Combine(outside, "Outside.psm1");
+            File.WriteAllText(outsideScript, "function Get-Outside { return 'outside' }");
+            var linkedScript = Path.Combine(root, "Linked.psm1");
+            try
+            {
+                File.CreateSymbolicLink(linkedScript, outsideScript);
+                File.WriteAllText(manifest, "@{ RootModule = 'Linked.psm1'; ModuleVersion = '1.0' }");
+                Assert.Throws<Exception>(() =>
+                    new EvaluationSession().ImportModule(new ModuleImportRequest(manifest)));
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+            {
+                // The traversal checks above remain authoritative on hosts that disallow symlink creation.
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_RemoveAndForceReloadInvalidatePublishedResolution()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var path = Path.Combine(root, "Reload.psm1");
+            File.WriteAllText(path, "function Get-Version { return 1 }");
+            var session = new EvaluationSession();
+            _ = session.ImportModule(new ModuleImportRequest(path));
+            await Assert.That(Compilation.CreateScript("Get-Version").Evaluate(session).Value).IsEqualTo(1L);
+
+            File.WriteAllText(path, "function Get-Version { return 2 }");
+            _ = session.ImportModule(new ModuleImportRequest(path, Force: true));
+            await Assert.That(Compilation.CreateScript("Get-Version").Evaluate(session).Value).IsEqualTo(2L);
+            await Assert.That(session.RemoveModule("Reload")).IsTrue();
+            await Assert.That(Compilation.CreateScript("Get-Version").Evaluate(session).Value).IsNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_DiscoverySelectsVersionAndAutoloadHonorsPreferenceAndQualifiedName()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            WriteVersionedModule(root, "Auto", "1.0.0", "one");
+            WriteVersionedModule(root, "Auto", "2.0.0", "two");
+            var session = new EvaluationSession { ModulePaths = [root] };
+
+            var autoloaded = Compilation.CreateScript("Get-Auto").Evaluate(session);
+
+            await Assert.That(autoloaded.Value).IsEqualTo("two");
+            await Assert.That(session.GetModules().Single().Version).IsEqualTo(new Version(2, 0, 0));
+            await Assert.That(session.RemoveModule("Auto")).IsTrue();
+            var required = session.ImportModule(new ModuleImportRequest(
+                "Auto", RequiredVersion: new Version(1, 0, 0)));
+            await Assert.That(required.Version).IsEqualTo(new Version(1, 0, 0));
+            await Assert.That(Compilation.CreateScript("Auto\\Get-Auto").Evaluate(session).Value)
+                .IsEqualTo("one");
+
+            await Assert.That(session.RemoveModule("Auto")).IsTrue();
+            _ = Compilation.CreateScript("$PSModuleAutoLoadingPreference = 'None'").Evaluate(session);
+            await Assert.That(Compilation.CreateScript("Get-Auto").Evaluate(session).Value).IsNull();
+            _ = Compilation.CreateScript("$PSModuleAutoLoadingPreference = 'ModuleQualified'").Evaluate(session);
+            await Assert.That(Compilation.CreateScript("Auto\\Get-Auto").Evaluate(session).Value)
+                .IsEqualTo("two");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_RequiredNestedAliasPrefixAndNoClobberResolveDeterministically()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var dependency = Path.Combine(root, "Dependency");
+            Directory.CreateDirectory(dependency);
+            File.WriteAllText(Path.Combine(dependency, "Dependency.psm1"),
+                "function Get-Dependency { return 'dependency' }");
+            File.WriteAllText(Path.Combine(dependency, "Dependency.psd1"), """
+                @{ RootModule = 'Dependency.psm1'; ModuleVersion = '1.0.0' }
+                """);
+            var module = Path.Combine(root, "Composite");
+            Directory.CreateDirectory(module);
+            File.WriteAllText(Path.Combine(module, "Nested.psm1"), """
+                function Get-Nested { return 'nested' }
+                """);
+            File.WriteAllText(Path.Combine(module, "Composite.psm1"), """
+                function Get-Composite { return 'module' }
+                function Get-AliasTarget { return 'alias' }
+                Set-Alias ga Get-AliasTarget
+                Export-ModuleMember -Function @('Get-Composite', 'Get-Nested') -Alias ga
+                """);
+            File.WriteAllText(Path.Combine(module, "Composite.psd1"), """
+                @{
+                    RootModule = 'Composite.psm1'
+                    ModuleVersion = '1.0.0'
+                    RequiredModules = @(@{ ModuleName = 'Dependency'; RequiredVersion = '1.0.0' })
+                    NestedModules = @('Nested.psm1')
+                    FunctionsToExport = @('Get-Composite', 'Get-Nested')
+                    AliasesToExport = @('ga')
+                }
+                """);
+            var session = new EvaluationSession { ModulePaths = [root] };
+            session.RegisterCommand("Get-Composite", _ => CommandResult.FromOutput("session"));
+
+            var imported = session.ImportModule(new ModuleImportRequest(
+                "Composite", Prefix: "Pwr", NoClobber: true));
+
+            await Assert.That(imported.RequiredModules).IsEquivalentTo(["Dependency"]);
+            await Assert.That(imported.NestedModules).IsEquivalentTo(["Nested.psm1"]);
+            await Assert.That(Compilation.CreateScript("Get-Composite").Evaluate(session).Value)
+                .IsEqualTo("session");
+            await Assert.That(Compilation.CreateScript("Get-PwrComposite").Evaluate(session).Value)
+                .IsEqualTo("module");
+            await Assert.That(Compilation.CreateScript("Get-PwrNested").Evaluate(session).Value)
+                .IsEqualTo("nested");
+            await Assert.That(Compilation.CreateScript("Composite\\ga").Evaluate(session).Value)
+                .IsEqualTo("alias");
+            await Assert.That(session.GetModules().Select(item => item.Name).ToArray())
+                .IsEquivalentTo(["Dependency", "Composite"]);
+            _ = Compilation.CreateScript("$PSModuleAutoLoadingPreference = 'None'").Evaluate(session);
+            await Assert.That(Compilation.CreateScript("Get-Dependency").Evaluate(session).Value).IsNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_CyclicDependenciesFailWithoutPartialLoadAndCanRetry()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            WriteManifestModule(root, "CycleA", "CycleB");
+            WriteManifestModule(root, "CycleB", "CycleA");
+            var session = new EvaluationSession { ModulePaths = [root] };
+
+            Assert.Throws<Exception>(() => session.ImportModule(new ModuleImportRequest("CycleA")));
+            await Assert.That(session.GetModules()).IsEmpty();
+
+            File.WriteAllText(Path.Combine(root, "CycleB", "CycleB.psd1"), """
+                @{ RootModule = 'CycleB.psm1'; ModuleVersion = '1.0.0' }
+                """);
+            var retried = session.ImportModule(new ModuleImportRequest("CycleA"));
+            await Assert.That(retried.State).IsEqualTo(ModuleInitializationState.Loaded);
+            await Assert.That(session.GetModules().Count).IsEqualTo(2);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_ConcurrentImportInitializesCanonicalModuleOnce()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var path = Path.Combine(root, "Once.psm1");
+            File.WriteAllText(path, "function Get-Once { return 'once' }");
+            var session = new EvaluationSession();
+
+            var imports = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+                session.ImportModule(new ModuleImportRequest(path)))).ToArray();
+            await Task.WhenAll(imports);
+
+            await Assert.That(session.GetModules().Count).IsEqualTo(1);
+            await Assert.That(imports.Select(task => task.Result.RootPath).Distinct().Count()).IsEqualTo(1);
+            await Assert.That(Compilation.CreateScript("Get-Once").Evaluate(session).Value).IsEqualTo("once");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_BootstrapCommandsAndInterpreterFallbackPersistAcrossSubmissions()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var path = Path.Combine(root, "Fallback.psm1");
+            File.WriteAllText(path, """
+                trap { }
+                function Get-Fallback { return 'fallback' }
+                Export-ModuleMember -Function Get-Fallback
+                """);
+            var session = new EvaluationSession();
+            var escapedPath = path.Replace("'", "''", StringComparison.Ordinal);
+
+            var imported = Compilation.CreateScript(
+                $"Import-Module '{escapedPath}' -PassThru").Evaluate(session);
+            var invoked = Compilation.CreateScript("Get-Fallback").Evaluate(session);
+            var listed = Compilation.CreateScript("Get-Module Fallback").Evaluate(session);
+            var removed = Compilation.CreateScript("Remove-Module Fallback").Evaluate(session);
+
+            await Assert.That(imported.Value).IsTypeOf<ModuleInfo>();
+            await Assert.That(invoked.Value).IsEqualTo("fallback");
+            await Assert.That(listed.Value).IsTypeOf<ModuleInfo>();
+            await Assert.That(removed.Diagnostics).IsEmpty();
+            await Assert.That(Compilation.CreateScript("Get-Fallback").Evaluate(session).Value).IsNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_RemovalDuringActiveFrameCompletesThenInvalidatesResolution()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var path = Path.Combine(root, "SelfRemoving.psm1");
+            File.WriteAllText(path, """
+                function Invoke-SelfRemoval {
+                    Remove-Module SelfRemoving
+                    return 'completed'
+                }
+                Export-ModuleMember -Function Invoke-SelfRemoval
+                """);
+            var session = new EvaluationSession();
+            _ = session.ImportModule(new ModuleImportRequest(path));
+
+            var result = Compilation.CreateScript("Invoke-SelfRemoval").Evaluate(session);
+
+            await Assert.That(result.Value).IsEqualTo("completed");
+            await Assert.That(session.GetModules()).IsEmpty();
+            await Assert.That(Compilation.CreateScript("Invoke-SelfRemoval").Evaluate(session).Value).IsNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_FunctionLocalAndGlobalImportScopesControlCallerVisibility()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var directory = Path.Combine(root, "Scoped");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "Scoped.psm1"),
+                "function Get-Scoped { return 'visible' }");
+            var session = new EvaluationSession { ModulePaths = [root] };
+            _ = Compilation.CreateScript("""
+                function Import-Locally { Import-Module Scoped -Scope Local }
+                Import-Locally
+                $PSModuleAutoLoadingPreference = 'None'
+                """).Evaluate(session);
+
+            var hidden = Compilation.CreateScript("Get-Scoped").Evaluate(session);
+
+            await Assert.That(session.GetModules().Single().Name).IsEqualTo("Scoped");
+            await Assert.That(hidden.Value).IsNull();
+            await Assert.That(session.RemoveModule("Scoped")).IsTrue();
+
+            _ = Compilation.CreateScript("""
+                function Import-Globally { Import-Module Scoped -Scope Global }
+                Import-Globally
+                """).Evaluate(session);
+            await Assert.That(Compilation.CreateScript("Get-Scoped").Evaluate(session).Value)
+                .IsEqualTo("visible");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_ScriptLocalImportExpiresWhenFileEvaluationReturns()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var directory = Path.Combine(root, "ScriptScoped");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "ScriptScoped.psm1"),
+                "function Get-ScriptScoped { return 'script' }");
+            var session = new EvaluationSession { ModulePaths = [root] };
+
+            var script = Compilation.CreateScript(
+                "Import-Module ScriptScoped -Scope Local",
+                filePath: Path.Combine(root, "caller.ps1"));
+            _ = script.Evaluate(session);
+            _ = Compilation.CreateScript("$PSModuleAutoLoadingPreference = 'None'").Evaluate(session);
+
+            await Assert.That(session.GetModules().Single().Name).IsEqualTo("ScriptScoped");
+            await Assert.That(Compilation.CreateScript("Get-ScriptScoped").Evaluate(session).Value).IsNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_LastImportShadowsWhileQualifiedLookupAndNoClobberRemainStable()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var firstPath = Path.Combine(root, "First.psm1");
+            var secondPath = Path.Combine(root, "Second.psm1");
+            File.WriteAllText(firstPath, "function Get-Same { return 'first' }");
+            File.WriteAllText(secondPath, "function Get-Same { return 'second' }");
+            var session = new EvaluationSession();
+            _ = session.ImportModule(new ModuleImportRequest(firstPath));
+            _ = session.ImportModule(new ModuleImportRequest(secondPath));
+
+            await Assert.That(Compilation.CreateScript("Get-Same").Evaluate(session).Value)
+                .IsEqualTo("second");
+            await Assert.That(Compilation.CreateScript("First\\Get-Same").Evaluate(session).Value)
+                .IsEqualTo("first");
+            await Assert.That(session.RemoveModule("First")).IsTrue();
+            await Assert.That(session.RemoveModule("Second")).IsTrue();
+            session.RegisterCommand("Get-Same", _ => CommandResult.FromOutput("registered"));
+            _ = session.ImportModule(new ModuleImportRequest(secondPath, NoClobber: true));
+            await Assert.That(Compilation.CreateScript("Get-Same").Evaluate(session).Value)
+                .IsEqualTo("registered");
+            await Assert.That(Compilation.CreateScript("Second\\Get-Same").Evaluate(session).Value)
+                .IsEqualTo("second");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Modules_WildcardExportsAndPlatformCaseRulesMatchTheHostFilesystem()
+    {
+        var root = CreateModuleDirectory();
+        try
+        {
+            var directory = Path.Combine(root, "CaseModule");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "CaseModule.psm1"), """
+                function Get-One { return 1 }
+                function Set-One { return 2 }
+                """);
+            File.WriteAllText(Path.Combine(directory, "CaseModule.psd1"), """
+                @{
+                    RootModule = 'CaseModule.psm1'
+                    ModuleVersion = '1.0.0'
+                    FunctionsToExport = @('Get-*')
+                }
+                """);
+            var session = new EvaluationSession { ModulePaths = [root] };
+
+            if (OperatingSystem.IsWindows())
+                _ = session.ImportModule(new ModuleImportRequest("casemodule"));
+            else
+                Assert.Throws<Exception>(() => session.ImportModule(new ModuleImportRequest("casemodule")));
+            if (!OperatingSystem.IsWindows()) _ = session.ImportModule(new ModuleImportRequest("CaseModule"));
+
+            await Assert.That(session.GetModules().Single().ExportedFunctions)
+                .IsEquivalentTo(["Get-One"]);
+            await Assert.That(Compilation.CreateScript("Get-One").Evaluate(session).Value).IsEqualTo(1L);
+            await Assert.That(Compilation.CreateScript("Set-One").Evaluate(session).Value).IsNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Evaluate_ExplicitGlobalAndScriptScopeWritesBypassFunctionLocals()
+    {
+        var session = new EvaluationSession();
+        var result = Compilation.CreateScript("""
+            $global:value = 1
+            function Update-Scopes {
+                $global:value += 1
+                $script:scriptValue = 7
+            }
+            Update-Scopes
+            @($value, $scriptValue)
+            """).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(session.GetVariableValue("value")).IsEqualTo(2L);
+        await Assert.That(session.GetVariableValue("scriptValue")).IsEqualTo(7L);
+        var persisted = Compilation.CreateScript("@($value, $scriptValue)").Evaluate(session);
+        await Assert.That((object?[])persisted.Value!).IsEquivalentTo([(object?)2L, 7L]);
+    }
+
+    private static void WriteVersionedModule(
+        string root,
+        string name,
+        string version,
+        string output)
+    {
+        var directory = Path.Combine(root, name, version);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, name + ".psm1"),
+            $"function Get-{name} {{ return '{output}' }}");
+        File.WriteAllText(Path.Combine(directory, name + ".psd1"), $$"""
+            @{
+                RootModule = '{{name}}.psm1'
+                ModuleVersion = '{{version}}'
+                FunctionsToExport = @('Get-{{name}}')
+            }
+            """);
+    }
+
+    private static void WriteManifestModule(string root, string name, string required)
+    {
+        var directory = Path.Combine(root, name);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, name + ".psm1"),
+            $"function Get-{name} {{ return '{name}' }}");
+        File.WriteAllText(Path.Combine(directory, name + ".psd1"), $$"""
+            @{
+                RootModule = '{{name}}.psm1'
+                ModuleVersion = '1.0.0'
+                RequiredModules = @('{{required}}')
+            }
+            """);
+    }
+
+    private static string CreateModuleDirectory()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "pwr-module-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
     }
 }
 

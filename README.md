@@ -157,9 +157,39 @@ coverage and the remaining explicitly unsupported bound constructs use the
 tree interpreter. PowerShell typed catch filters and catch automatic
 variables are implemented for script and eligible runtime failures; PowerShell
 does not use C#-style `catch when` clauses. The built-in command catalog is broader
-than the native command implementations, and modules, providers, remoting,
-jobs, workflows, and classes remain
-outside this runtime sequence.
+than the native command implementations. Script and manifest modules are
+supported; providers, remoting, jobs, workflows, classes, and arbitrary
+PowerShell binary-module assemblies remain outside this runtime sequence.
+Binary modules require an explicit PWR adapter contract rather than compatibility
+with PowerShell's internal CLR APIs.
+
+### Modules and session scopes
+
+`EvaluationSession` discovers modules from its ordered `ModulePaths` (initialized
+from `PSModulePath`) and exposes `ImportModule()`, `GetModules()`,
+`RemoveModule()`, `CurrentScope`, `GlobalScope`, `GetVariableValue()`, and
+`SetVariableValue()` for hosts, jobs, and future remoting consumers. The runtime
+also provides `Import-Module`, `Export-ModuleMember`, `Get-Module`,
+`Remove-Module`, and `Set-Alias` bootstrap commands.
+
+`.psm1` files execute in persistent isolated module scopes. `.psd1` manifests
+are parsed by a constrained-data reader: they cannot run commands or
+subexpressions, and root, nested, and required components cannot traverse or
+follow links outside the module root. Manifests carry semantic version, GUID,
+root/nested/required modules, and wildcard export filters. Required-module
+version constraints, highest-version discovery, canonical-path deduplication,
+cycle detection, exactly-once concurrent initialization, failed-import retry,
+force reload, and clean removal are deterministic.
+
+Only exported functions, aliases, and variables enter caller resolution.
+Module-qualified commands, prefixes, `-NoClobber`, `-Scope Local`/`Global`, and
+`-PassThru` are supported. The last ordinary import wins an unqualified name;
+qualified lookup remains stable. `$PSModuleAutoLoadingPreference` supports
+`All`, `ModuleQualified`, and `None`; its shared discovery catalog and negative
+cache are invalidated by path, import, reload, and removal changes. Module state
+survives REPL submissions, while local function and script imports expire when
+their frame returns. Removal stops future resolution without disrupting an
+already-running module frame.
 
 `EvaluationSession.RegisterCommand()` lets a host install commands without
 moving command behavior into the parser or binder. PWR includes initial

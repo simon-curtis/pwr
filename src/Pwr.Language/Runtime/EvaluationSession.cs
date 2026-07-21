@@ -6,10 +6,20 @@ public sealed class EvaluationSession : ISemanticResolver
 {
     private const int MaximumErrorHistory = 256;
 
-    internal Dictionary<string, VariableState> Variables { get; } = new(StringComparer.OrdinalIgnoreCase);
-
-    private readonly Dictionary<string, SessionFunction> _functions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly RuntimeScope _globalScope;
+    private readonly AsyncLocal<RuntimeScope?> _currentScope = new();
+    private readonly AsyncLocal<RuntimeScope?> _modulePublicationScope = new();
+    private long _nextScopeId;
+    private RuntimeScope CurrentRuntimeScope => _currentScope.Value ?? _globalScope;
+    internal Dictionary<string, VariableState> Variables => CurrentRuntimeScope.Variables;
+    internal RuntimeScope ActiveScope => CurrentRuntimeScope;
+    internal RuntimeScope ModulePublicationScope =>
+        _modulePublicationScope.Value ?? CurrentRuntimeScope;
+    internal RuntimeScope RootScope => _globalScope;
     private readonly Dictionary<string, RuntimeCommand> _commands = new(StringComparer.OrdinalIgnoreCase);
+    private ModuleRuntime? _modules;
+    private readonly object _moduleCommandGate = new();
+    private bool _moduleCommandsRegistered;
     private readonly Dictionary<string, string?> _nativeCommands = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _errorOutput = [];
     private readonly List<RuntimeErrorRecord> _errorOutputRecords = [];
@@ -25,6 +35,7 @@ public sealed class EvaluationSession : ISemanticResolver
         _activePipelines = new();
     private int _nextPipelineId;
     private int _pipelineCapacity = PipelineExecutionPlan.DefaultCapacity;
+    private ModuleRuntime Modules => _modules ??= new ModuleRuntime(this);
 
     /// <summary>Cancellation observed by bytecode loops and command invocations.</summary>
     public CancellationToken CancellationToken { get; set; }
@@ -73,11 +84,15 @@ public sealed class EvaluationSession : ISemanticResolver
 
     public EvaluationSession()
     {
+        _globalScope = new RuntimeScope(
+            Interlocked.Increment(ref _nextScopeId), RuntimeScopeKind.Global, "global", null);
         Variables["$LASTEXITCODE"] = new VariableState(
             TypeSymbol.Int, IsExplicitlyTyped: true, 0L);
         Variables["$Error"] = new VariableState(TypeSymbol.Any, IsExplicitlyTyped: false, Array.Empty<object?>());
         Variables["$ErrorActionPreference"] = new VariableState(
             TypeSymbol.String, IsExplicitlyTyped: false, "Continue");
+        Variables["$PSModuleAutoLoadingPreference"] = new VariableState(
+            TypeSymbol.String, IsExplicitlyTyped: false, "All");
         RegisterCommand("Write-Output", context => new CommandResult(
             context.PipelineInput.Concat(context.Arguments), []));
         RegisterCommand("Out-String", context => CommandResult.FromOutput(string.Join(
@@ -96,6 +111,178 @@ public sealed class EvaluationSession : ISemanticResolver
                 new CommandParameter("Message", TypeSymbol.String, Position: 0, Mandatory: true),
                 new CommandParameter("ErrorAction", TypeSymbol.String, Aliases: ["ea"]),
             ]);
+    }
+
+    /// <summary>Ordered roots searched for discoverable modules.</summary>
+    public IReadOnlyList<string> ModulePaths
+    {
+        get => Modules.SearchPaths;
+        set => Modules.SearchPaths = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>Returns modules currently loaded in this session.</summary>
+    public IReadOnlyList<ModuleInfo> GetModules() => Modules.GetModules();
+
+    /// <summary>Discovers, initializes, and publishes a script or manifest module.</summary>
+    public ModuleInfo ImportModule(ModuleImportRequest request) => Modules.Import(request);
+
+    /// <summary>Removes every loaded version of a named module from command resolution.</summary>
+    public bool RemoveModule(string name) => Modules.Remove(name);
+
+    private void RegisterModuleCommands()
+    {
+        RegisterCommand(
+            "Import-Module",
+            context =>
+            {
+                var request = new ModuleImportRequest(
+                    Convert.ToString(context.BoundParameters["$Name"],
+                        System.Globalization.CultureInfo.InvariantCulture)!,
+                    ParseVersion(context.BoundParameters.GetValueOrDefault("$MinimumVersion")),
+                    ParseVersion(context.BoundParameters.GetValueOrDefault("$MaximumVersion")),
+                    ParseVersion(context.BoundParameters.GetValueOrDefault("$RequiredVersion")),
+                    Convert.ToString(context.BoundParameters.GetValueOrDefault("$Prefix"),
+                        System.Globalization.CultureInfo.InvariantCulture),
+                    IsTrue(context.BoundParameters.GetValueOrDefault("$NoClobber")),
+                    IsTrue(context.BoundParameters.GetValueOrDefault("$Force")),
+                    IsTrue(context.BoundParameters.GetValueOrDefault("$Global")) ||
+                    string.Equals(Convert.ToString(
+                        context.BoundParameters.GetValueOrDefault("$Scope"),
+                        System.Globalization.CultureInfo.InvariantCulture),
+                        "Global", StringComparison.OrdinalIgnoreCase),
+                    IsTrue(context.BoundParameters.GetValueOrDefault("$PassThru")));
+                var scope = Convert.ToString(
+                    context.BoundParameters.GetValueOrDefault("$Scope"),
+                    System.Globalization.CultureInfo.InvariantCulture);
+                request = request with
+                {
+                    Local = string.Equals(scope, "Local", StringComparison.OrdinalIgnoreCase),
+                };
+                var module = ImportModule(request);
+                return request.PassThru ? CommandResult.FromOutput(module) : CommandResult.FromOutput();
+            },
+            TypeSymbol.Any,
+            "Microsoft.PowerShell.Core",
+            [
+                new CommandParameter("Name", TypeSymbol.String, Position: 0, Mandatory: true),
+                new CommandParameter("MinimumVersion", TypeSymbol.String),
+                new CommandParameter("MaximumVersion", TypeSymbol.String),
+                new CommandParameter("RequiredVersion", TypeSymbol.String),
+                new CommandParameter("Prefix", TypeSymbol.String),
+                new CommandParameter("NoClobber", TypeSymbol.Switch),
+                new CommandParameter("Force", TypeSymbol.Switch),
+                new CommandParameter("Global", TypeSymbol.Switch),
+                new CommandParameter("Scope", TypeSymbol.String),
+                new CommandParameter("PassThru", TypeSymbol.Switch),
+            ]);
+        RegisterCommand(
+            "Get-Module",
+            context =>
+            {
+                var name = Convert.ToString(context.BoundParameters.GetValueOrDefault("$Name"),
+                    System.Globalization.CultureInfo.InvariantCulture);
+                return new CommandResult(GetModules().Where(module => string.IsNullOrEmpty(name) ||
+                    System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(
+                        name, module.Name, ignoreCase: true)).Cast<object?>(), []);
+            },
+            TypeSymbol.Any,
+            "Microsoft.PowerShell.Core",
+            [new CommandParameter("Name", TypeSymbol.String, Position: 0)]);
+        RegisterCommand(
+            "Remove-Module",
+            context =>
+            {
+                var name = Convert.ToString(context.BoundParameters["$Name"],
+                    System.Globalization.CultureInfo.InvariantCulture)!;
+                if (!RemoveModule(name)) ReportError($"Module '{name}' is not loaded.");
+                return CommandResult.FromOutput();
+            },
+            parameters: [new CommandParameter("Name", TypeSymbol.String, Position: 0, Mandatory: true)]);
+        RegisterCommand(
+            "Export-ModuleMember",
+            context =>
+            {
+                Modules.Export(
+                    ToPatterns(context.BoundParameters.GetValueOrDefault("$Function")),
+                    ToPatterns(context.BoundParameters.GetValueOrDefault("$Alias")),
+                    ToPatterns(context.BoundParameters.GetValueOrDefault("$Variable")));
+                return CommandResult.FromOutput();
+            },
+            parameters:
+            [
+                new CommandParameter("Function", TypeSymbol.Any, Position: 0),
+                new CommandParameter("Alias", TypeSymbol.Any),
+                new CommandParameter("Variable", TypeSymbol.Any),
+            ]);
+        RegisterCommand(
+            "Set-Alias",
+            context =>
+            {
+                Modules.SetAlias(
+                    Convert.ToString(context.BoundParameters["$Name"],
+                        System.Globalization.CultureInfo.InvariantCulture)!,
+                    Convert.ToString(context.BoundParameters["$Value"],
+                        System.Globalization.CultureInfo.InvariantCulture)!);
+                return CommandResult.FromOutput();
+            },
+            parameters:
+            [
+                new CommandParameter("Name", TypeSymbol.String, Position: 0, Mandatory: true),
+                new CommandParameter("Value", TypeSymbol.String, Position: 1, Mandatory: true),
+            ]);
+    }
+
+    private void EnsureModuleCommands(string name)
+    {
+        if (_moduleCommandsRegistered || !IsModuleCommand(name)) return;
+        lock (_moduleCommandGate)
+        {
+            if (_moduleCommandsRegistered) return;
+            RegisterModuleCommands();
+            _moduleCommandsRegistered = true;
+        }
+    }
+
+    private static bool IsModuleCommand(string name) => name.Equals(
+        "Import-Module", StringComparison.OrdinalIgnoreCase) || name.Equals(
+        "Get-Module", StringComparison.OrdinalIgnoreCase) || name.Equals(
+        "Remove-Module", StringComparison.OrdinalIgnoreCase) || name.Equals(
+        "Export-ModuleMember", StringComparison.OrdinalIgnoreCase) || name.Equals(
+        "Set-Alias", StringComparison.OrdinalIgnoreCase);
+
+    private static Version? ParseVersion(object? value) =>
+        Version.TryParse(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture), out var version)
+            ? version : null;
+
+    private static bool IsTrue(object? value) => value is true || value is long number && number != 0;
+
+    private static string[] ToPatterns(object? value) => value switch
+    {
+        null => [],
+        string text => [text],
+        System.Collections.IEnumerable sequence => sequence.Cast<object?>().Select(item =>
+            Convert.ToString(item, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty).ToArray(),
+        _ => [Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty],
+    };
+
+    /// <summary>The scope in which the current runtime frame resolves names.</summary>
+    public RuntimeScopeInfo CurrentScope => CurrentRuntimeScope.ToInfo();
+
+    /// <summary>The root scope retained for the lifetime of this session.</summary>
+    public RuntimeScopeInfo GlobalScope => _globalScope.ToInfo();
+
+    /// <summary>Resolves a variable through the active scope chain.</summary>
+    public object? GetVariableValue(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return GetVariable(name.StartsWith('$') ? name : "$" + name);
+    }
+
+    /// <summary>Writes an untyped variable to the selected active, script, or global scope.</summary>
+    public void SetVariableValue(string name, object? value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        SetVariable(name.StartsWith('$') ? name : "$" + name, value, TypeSymbol.Any, false);
     }
 
     /// <summary>Registers or replaces a command available to subsequent compilations.</summary>
@@ -220,28 +407,120 @@ public sealed class EvaluationSession : ISemanticResolver
     {
         if (!name.Equals("$Error", StringComparison.OrdinalIgnoreCase))
         {
-            return Variables.GetValueOrDefault(name)?.Value;
+            var (scope, normalizedName, localOnly) = ResolveVariableTarget(name, forWrite: false);
+            if (localOnly) return scope.Variables.GetValueOrDefault(normalizedName)?.Value;
+            return scope.TryGetVariable(normalizedName, out var state) ? state.Value : null;
         }
         lock (_streamGate) return _errorHistory.ToArray();
     }
 
     internal void SetVariable(string name, object? value, TypeSymbol type, bool isExplicitlyTyped)
     {
+        var (scope, normalizedName, _) = ResolveVariableTarget(name, forWrite: true);
         var explicitlyTyped = isExplicitlyTyped ||
-            Variables.GetValueOrDefault(name)?.IsExplicitlyTyped == true;
-        Variables[name] = new VariableState(type, explicitlyTyped, value);
+            scope.Variables.GetValueOrDefault(normalizedName)?.IsExplicitlyTyped == true;
+        scope.Variables[normalizedName] = new VariableState(type, explicitlyTyped, value);
+    }
+
+    internal VariableState? GetVariableState(string name)
+    {
+        var (scope, normalizedName, localOnly) = ResolveVariableTarget(name, forWrite: false);
+        if (localOnly) return scope.Variables.GetValueOrDefault(normalizedName);
+        return scope.TryGetVariable(normalizedName, out var state) ? state : null;
+    }
+
+    internal VariableState? GetLocalVariableState(string name)
+    {
+        var (scope, normalizedName, _) = ResolveVariableTarget(name, forWrite: true);
+        return scope.Variables.GetValueOrDefault(normalizedName);
+    }
+
+    internal void SetVariableState(string name, VariableState state)
+    {
+        var (scope, normalizedName, _) = ResolveVariableTarget(name, forWrite: true);
+        scope.Variables[normalizedName] = state;
+    }
+
+    internal void RemoveVariable(string name)
+    {
+        var (scope, normalizedName, _) = ResolveVariableTarget(name, forWrite: true);
+        scope.Variables.Remove(normalizedName);
     }
 
     internal void RegisterFunctions(BytecodeProgram program)
     {
         foreach (var function in program.Functions.Values)
         {
-            _functions[function.Name] = new SessionFunction(function, program);
+            CurrentRuntimeScope.Functions[function.Name] =
+                new SessionFunction(function, program, CurrentRuntimeScope);
         }
     }
 
     internal bool TryGetFunction(string name, out SessionFunction function) =>
-        _functions.TryGetValue(name, out function!);
+        _modules?.TryResolveFunction(name, out function!) == true ||
+        CurrentRuntimeScope.TryGetFunction(name, out function!);
+
+    internal bool HasRegisteredCommand(string name) => _commands.ContainsKey(name);
+
+    internal void SynchronizeExportedVariables(RuntimeScope scope) =>
+        _modules?.SynchronizeExportedVariables(scope);
+
+    internal IDisposable EnterScope(RuntimeScope scope)
+    {
+        var previous = CurrentRuntimeScope;
+        _currentScope.Value = scope;
+        return new ScopeLease(this, previous);
+    }
+
+    internal bool IsActiveScope(RuntimeScope scope) => ReferenceEquals(CurrentRuntimeScope, scope);
+
+    internal IDisposable EnterFunctionPublicationScope(string name)
+    {
+        var previous = _modulePublicationScope.Value;
+        _modulePublicationScope.Value = CreateScope(
+            RuntimeScopeKind.Local, name, previous ?? CurrentRuntimeScope);
+        return new ModulePublicationLease(this, previous);
+    }
+
+    internal IDisposable EnterScriptPublicationScope(string name)
+    {
+        var previous = _modulePublicationScope.Value;
+        _modulePublicationScope.Value = CreateScope(
+            RuntimeScopeKind.Script, name, previous ?? CurrentRuntimeScope);
+        return new ModulePublicationLease(this, previous);
+    }
+
+    internal void RestoreModulePublicationScope(RuntimeScope? scope) =>
+        _modulePublicationScope.Value = scope;
+
+    internal RuntimeScope CreateScope(RuntimeScopeKind kind, string name, RuntimeScope? parent = null) =>
+        new(Interlocked.Increment(ref _nextScopeId), kind, name, parent ?? CurrentRuntimeScope);
+
+    internal void RestoreScope(RuntimeScope scope) => _currentScope.Value = scope;
+
+    private (RuntimeScope Scope, string Name, bool LocalOnly) ResolveVariableTarget(
+        string name,
+        bool forWrite)
+    {
+        var separator = name.IndexOf(':');
+        if (separator <= 0) return (CurrentRuntimeScope, name, false);
+        var prefix = name[..separator].TrimStart('$');
+        var normalized = "$" + name[(separator + 1)..].TrimStart('$');
+        if (prefix.Equals("global", StringComparison.OrdinalIgnoreCase))
+            return (_globalScope, normalized, true);
+        if (prefix.Equals("local", StringComparison.OrdinalIgnoreCase))
+            return (CurrentRuntimeScope, normalized, true);
+        if (prefix.Equals("private", StringComparison.OrdinalIgnoreCase))
+            return (CurrentRuntimeScope, normalized, true);
+        if (prefix.Equals("script", StringComparison.OrdinalIgnoreCase))
+        {
+            var scope = CurrentRuntimeScope;
+            while (scope.Parent is not null && scope.Kind is not (RuntimeScopeKind.Script or RuntimeScopeKind.Module))
+                scope = scope.Parent;
+            return (scope, normalized, true);
+        }
+        return (CurrentRuntimeScope, name, forWrite);
+    }
 
     internal bool TryInvokeCommand(
         string name,
@@ -251,6 +530,7 @@ public sealed class EvaluationSession : ISemanticResolver
         bool hasPipelineInput,
         out CommandResult result)
     {
+        EnsureModuleCommands(name);
         if (_commands.TryGetValue(name, out var command))
         {
             CancellationToken.ThrowIfCancellationRequested();
@@ -668,7 +948,7 @@ public sealed class EvaluationSession : ISemanticResolver
 
     public bool TryResolveVariable(string name, out SemanticSymbolDefinition definition)
     {
-        if (Variables.TryGetValue(name, out var variable))
+        if (CurrentRuntimeScope.TryGetVariable(name, out var variable))
         {
             definition = new SemanticSymbolDefinition(name, SemanticSymbolKind.Variable, variable.Type);
             return true;
@@ -683,7 +963,8 @@ public sealed class EvaluationSession : ISemanticResolver
         out SemanticSymbolDefinition definition)
     {
         _ = arguments;
-        if (_functions.TryGetValue(name, out var registered))
+        EnsureModuleCommands(name);
+        if (TryGetFunction(name, out var registered))
         {
             var function = registered.Function;
             var parameters = function.ParameterNames.Select((parameterName, index) => new SemanticSymbol(
@@ -735,6 +1016,8 @@ public sealed class EvaluationSession : ISemanticResolver
                 Module: "native");
             return true;
         }
+        if (Modules.TryAutoload(name, out _))
+            return TryResolveCommand(name, arguments, out definition);
         definition = null!;
         return false;
     }
@@ -825,4 +1108,7 @@ internal enum RuntimeErrorAction : byte
     Stop,
 }
 
-internal sealed record SessionFunction(BytecodeFunction Function, BytecodeProgram Program);
+internal sealed record SessionFunction(
+    BytecodeFunction Function,
+    BytecodeProgram Program,
+    RuntimeScope Owner);
