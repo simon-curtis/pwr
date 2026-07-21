@@ -702,6 +702,118 @@ public sealed class CompilationTests
         await Assert.That(observed).IsEqualTo(7L);
     }
 
+    [Test]
+    public async Task Evaluate_UserFunctionsConvertTypedArgumentsThroughBytecode()
+    {
+        const string source = """
+            function Convert-Int([int]$value) { return $value + 1 }
+            function Convert-Double([double]$value) { return $value }
+            function Convert-Array([string[]]$value) { return $value[1] }
+            function Convert-Enum([Pwr.Language.Tests.FunctionTestMode]$value) { return $value.ToString() }
+            function Convert-Path([FileInfo]$value) { return $value.Name }
+            function Convert-Bool([bool]$value) {
+                if ($value) { return 1 }
+                return 0
+            }
+            Convert-Int '41'
+            Convert-Double '1.5'
+            Convert-Array @(1, 2)
+            Convert-Enum fast
+            Convert-Path sample.txt
+            Convert-Bool ''
+            Convert-Int $null
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo(
+            [(object?)42L, 1.5d, "2", "Fast", "sample.txt", 0L, 1L]);
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterFallbackConvertsTypedFunctionArguments()
+    {
+        const string source = """
+            function Convert-Int([int]$value) {
+                try { return $value + 1 } finally { $finished = $true }
+            }
+            Convert-Int '41'
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_FunctionConversionFailureDoesNotExecuteFunctionBody()
+    {
+        var invoked = false;
+        var session = new EvaluationSession();
+        session.RegisterCommand("Mark-Invoked", _ =>
+        {
+            invoked = true;
+            return CommandResult.FromOutput();
+        });
+        const string source = """
+            function Invoke-Typed([int]$value) {
+                Mark-Invoked
+                return $value
+            }
+            Invoke-Typed nope
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.ErrorOutput.Any(error =>
+            error.Contains("Cannot bind parameter '$value' for function 'Invoke-Typed'", StringComparison.Ordinal)))
+            .IsTrue();
+        await Assert.That(invoked).IsFalse();
+    }
+
+    [Test]
+    public async Task Evaluate_TailCallsConvertArgumentsBeforeRebindingFrame()
+    {
+        const string source = """
+            function Get-Count([int]$remaining, [int]$total) {
+                if ($remaining -le 0) { return $total }
+                $next = $remaining - 1
+                $sum = $total + 1
+                $nextText = $next.ToString()
+                $sumText = $sum.ToString()
+                return Get-Count -Total $sumText -Remaining $nextText
+            }
+            Get-Count '10000' '0'
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(10000L);
+    }
+
+    [Test]
+    public async Task Evaluate_PersistedFunctionConvertsArgumentsInLaterSubmission()
+    {
+        var session = new EvaluationSession();
+        var declaration = Compilation.CreateScript(
+            "function Convert-Int([int]$value) { return $value + 1 }").Evaluate(session);
+
+        var call = Compilation.CreateScript("Convert-Int '41'").Evaluate(session);
+
+        await Assert.That(declaration.Diagnostics).IsEmpty();
+        await Assert.That(call.Diagnostics).IsEmpty();
+        await Assert.That(call.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(call.Value).IsEqualTo(42L);
+    }
+
     private enum CommandTestMode
     {
         Slow,
@@ -809,4 +921,10 @@ public sealed class CompilationTests
         await Assert.That(result.Diagnostics).IsEmpty();
         await Assert.That(result.Value).IsEqualTo("42");
     }
+}
+
+internal enum FunctionTestMode
+{
+    Slow,
+    Fast,
 }

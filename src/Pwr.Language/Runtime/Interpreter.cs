@@ -371,26 +371,36 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         {
             var parameter = function.Parameters[index];
             saved[parameter.Name] = session.Variables.GetValueOrDefault(parameter.Name);
-            var hasArgument = parameterValues.TryGetValue(parameter.Name, out var namedValue) ||
-                expression.ParameterArguments.Count == 0 && index < arguments.Length;
-            var argumentValue = parameterValues.ContainsKey(parameter.Name)
-                ? namedValue
-                : expression.ParameterArguments.Count == 0 && index < arguments.Length
-                    ? arguments[index]
-                    : null;
-            if (!hasArgument && index < function.ParameterMetadata.Count &&
-                function.ParameterMetadata[index].DefaultValue is { } defaultValue)
-            {
-                argumentValue = EvaluateExpression(defaultValue);
-            }
-            session.Variables[parameter.Name] = new(
-                parameter.Type,
-                parameter.Type != Semantics.TypeSymbol.Any,
-                argumentValue);
         }
 
         try
         {
+            for (var index = 0; index < function.Parameters.Count; index++)
+            {
+                var parameter = function.Parameters[index];
+                var hasArgument = parameterValues.TryGetValue(parameter.Name, out var namedValue) ||
+                    expression.ParameterArguments.Count == 0 && index < arguments.Length;
+                var argumentValue = parameterValues.ContainsKey(parameter.Name)
+                    ? namedValue
+                    : expression.ParameterArguments.Count == 0 && index < arguments.Length
+                        ? arguments[index]
+                        : null;
+                if (!hasArgument && index < function.ParameterMetadata.Count &&
+                    function.ParameterMetadata[index].DefaultValue is { } defaultValue)
+                {
+                    argumentValue = EvaluateExpression(defaultValue);
+                }
+                if (!PowerShellValueConverter.TryConvert(argumentValue, parameter.Type, out var converted))
+                {
+                    session.ReportError(PowerShellValueConverter.CreateBindingError(
+                        "function", function.Function.Name, parameter.Name, argumentValue, parameter.Type));
+                    return null;
+                }
+                session.Variables[parameter.Name] = new(
+                    parameter.Type,
+                    parameter.Type != Semantics.TypeSymbol.Any,
+                    converted);
+            }
             return EvaluateStatement(function.Body);
         }
         catch (ReturnSignal signal)

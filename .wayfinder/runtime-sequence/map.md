@@ -28,6 +28,8 @@ security, documentation, and performance gates.
 
 <!-- Closed ticket links and one-line resolution gists are appended here. -->
 
+- [Convert typed user-function arguments](tickets/01-user-function-conversion.md) — Shared runtime conversion now covers bytecode, interpreter, tail-rebinding, and persisted-function calls with non-executing binding failures.
+
 ## Not yet specified
 
 - Additional validation attributes exposed while implementing the initial

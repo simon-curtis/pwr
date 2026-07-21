@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Reflection;
+using Pwr.Language.Semantics;
 
 namespace Pwr.Language.Runtime;
 
@@ -64,7 +65,7 @@ internal sealed class VirtualMachine
         bool isEntryPoint = false)
     {
         var locals = new VmValue[_maximumLocalCount];
-        BindArguments(function, locals, arguments, parameterNames);
+        if (!BindArguments(function, locals, arguments, parameterNames)) return VmValue.Null;
         var instructions = function.Instructions;
         var stack = new VmStack(Math.Max(_maximumInstructionCount, 8));
         var result = VmValue.Null;
@@ -172,8 +173,16 @@ internal sealed class VirtualMachine
                         throw new InvalidOperationException(
                             $"Tail-call target '{tailCallSite.Name}' is not part of the current bytecode program.");
                     }
-                    stack.RebindTailArguments(
-                        tailFunction, locals, tailCallSite.ParameterNames, tailCallSite.ArgumentCount);
+                    if (!stack.RebindTailArguments(
+                        tailFunction,
+                        locals,
+                        tailCallSite.ParameterNames,
+                        tailCallSite.ArgumentCount,
+                        out var bindingError))
+                    {
+                        _session.ReportError(bindingError!);
+                        return VmValue.Null;
+                    }
                     cancellationToken.ThrowIfCancellationRequested();
                     function = tailFunction;
                     instructions = function.Instructions;
@@ -318,7 +327,7 @@ internal sealed class VirtualMachine
         return materialized;
     }
 
-    private static void BindArguments(
+    private bool BindArguments(
         BytecodeFunction function,
         VmValue[] locals,
         IReadOnlyList<object?> arguments,
@@ -331,9 +340,21 @@ internal sealed class VirtualMachine
             var slot = suppliedName is null ? nextPositional++ : FindParameter(function, suppliedName);
             if ((uint)slot < (uint)function.ParameterNames.Count)
             {
-                locals[slot] = VmValue.FromObject(arguments[index]);
+                if (!PowerShellValueConverter.TryConvert(
+                    arguments[index], function.ParameterTypes[slot], out var converted))
+                {
+                    _session.ReportError(PowerShellValueConverter.CreateBindingError(
+                        "function",
+                        function.Name,
+                        function.ParameterNames[slot],
+                        arguments[index],
+                        function.ParameterTypes[slot]));
+                    return false;
+                }
+                locals[slot] = VmValue.FromObject(converted);
             }
         }
+        return true;
     }
 
     private static int FindParameter(BytecodeFunction function, string name)
@@ -514,6 +535,29 @@ internal sealed class VirtualMachine
             _ => _object,
         };
 
+        public bool TryConvert(TypeSymbol targetType, out VmValue converted)
+        {
+            if (targetType == TypeSymbol.Any || targetType.ClrType == typeof(object) ||
+                targetType.ClrType == typeof(long) && _kind == VmValueKind.Integer ||
+                targetType.ClrType == typeof(bool) && _kind == VmValueKind.Boolean)
+            {
+                converted = this;
+                return true;
+            }
+            if (targetType.ClrType == typeof(bool) && _kind == VmValueKind.Integer)
+            {
+                converted = FromBoolean(_integer != 0);
+                return true;
+            }
+            if (PowerShellValueConverter.TryConvert(ToObject(), targetType, out var value))
+            {
+                converted = FromObject(value);
+                return true;
+            }
+            converted = Null;
+            return false;
+        }
+
         public bool IsTrue() => _kind switch
         {
             VmValueKind.Null => false,
@@ -553,11 +597,12 @@ internal sealed class VirtualMachine
 
         public VmValue Peek() => _values[_count - 1];
 
-        public void RebindTailArguments(
+        public bool RebindTailArguments(
             BytecodeFunction function,
             VmValue[] locals,
             IReadOnlyList<string?> parameterNames,
-            int argumentCount)
+            int argumentCount,
+            out string? error)
         {
             Array.Clear(locals);
             var firstArgument = _count - argumentCount;
@@ -568,10 +613,24 @@ internal sealed class VirtualMachine
                 var slot = suppliedName is null ? nextPositional++ : FindParameter(function, suppliedName);
                 if ((uint)slot < (uint)function.ParameterNames.Count)
                 {
-                    locals[slot] = _values[firstArgument + index];
+                    var argument = _values[firstArgument + index];
+                    if (!argument.TryConvert(function.ParameterTypes[slot], out var converted))
+                    {
+                        _count = firstArgument;
+                        error = PowerShellValueConverter.CreateBindingError(
+                            "function",
+                            function.Name,
+                            function.ParameterNames[slot],
+                            argument.ToObject(),
+                            function.ParameterTypes[slot]);
+                        return false;
+                    }
+                    locals[slot] = converted;
                 }
             }
             _count = firstArgument;
+            error = null;
+            return true;
         }
     }
 }

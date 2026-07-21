@@ -77,6 +77,11 @@ function without CLR stack growth or a per-call argument allocation. This
 supports both direct and mutual tail recursion, including functions with
 different parameter and local layouts. Calls nested inside another expression
 and calls to functions from earlier submissions remain ordinary calls.
+Typed user-function arguments pass through the same runtime converter used by
+registered commands before a function body or tail-call target executes. This
+applies to ordinary bytecode frames, interpreter fallback, tail-frame rebinding,
+and functions invoked from later REPL submissions. A failed conversion writes a
+binding error without executing the function body.
 Constructs not covered
 by this initial opcode set, including
 `switch` and `try`, temporarily use the tree interpreter. The REPL
@@ -98,7 +103,8 @@ case-insensitive `CommandContext.BoundParameters` map. Values bound to typed
 host parameters are converted before the handler runs. This slice covers
 invariant scalar conversion, PowerShell-style Boolean truthiness,
 case-insensitive enums, scalar-to-array wrapping and per-element array
-conversion, nullable/default values, and public single-string constructors.
+conversion, nullable nulls and null-to-value-type defaults, and public
+single-string constructors.
 An invalid conversion writes a command error and does not invoke the handler;
 native executable arguments are never converted. Evaluation sessions
 carry a cancellation token; bytecode and interpreter loops observe it, native

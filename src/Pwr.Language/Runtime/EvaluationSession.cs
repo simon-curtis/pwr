@@ -163,6 +163,8 @@ public sealed class EvaluationSession : ISemanticResolver
     internal IReadOnlyList<string> GetErrorsSince(int index) =>
         index >= _errorOutput.Count ? [] : _errorOutput[index..].ToArray();
 
+    internal void ReportError(string error) => _errorOutput.Add(error);
+
     public bool TryResolveType(string name, out TypeSymbol type)
     {
         type = TypeSymbol.Lookup(name)!;

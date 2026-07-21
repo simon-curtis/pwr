@@ -142,8 +142,12 @@ arguments bind in declaration order. Switch arguments do not consume a value.
 Call-site parameter occurrences point back to their declarations, while
 unknown, ambiguous, duplicate, missing-value, and excess positional arguments
 produce local diagnostics without preventing later statements from binding.
-PowerShell conversion diagnostics remain deferred until its conversion rules
-can be modelled without rejecting values that PowerShell would accept.
+At execution, typed arguments use the shared PowerShell value converter before
+the body runs. Ordinary VM frames, interpreter frames, allocation-free tail
+rebinding, and functions persisted across REPL submissions share the same
+conversion and binding-error behaviour. The language server's `PWR1004` remains
+a conservative static type-family diagnostic; it does not predict whether a
+particular string value will convert successfully at runtime.
 
 Function output inference includes explicit `return` expressions and ordinary
 expression statements because PowerShell writes both to the success stream.
