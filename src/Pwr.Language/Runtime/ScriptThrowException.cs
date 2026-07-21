@@ -1,13 +1,37 @@
 namespace Pwr.Language.Runtime;
 
-internal sealed class ScriptThrowException(object? value) : Exception(Format(value))
+internal sealed class ScriptThrowException : Exception
 {
-    public object? Value { get; } = value;
-
-    public static string Format(object? value) => value switch
+    private ScriptThrowException(RuntimeErrorRecord errorRecord, ErrorTerminationKind terminationKind)
+        : base(errorRecord.Message, errorRecord.Exception)
     {
-        Exception exception => exception.Message,
-        null => "Script terminated by throw.",
-        _ => value.ToString() ?? "Script terminated by throw.",
-    };
+        ErrorRecord = errorRecord;
+        TerminationKind = terminationKind;
+    }
+
+    public ScriptThrowException(object? value)
+        : this(RuntimeErrorRecord.FromThrow(value), ErrorTerminationKind.Script)
+    {
+    }
+
+    public RuntimeErrorRecord ErrorRecord { get; }
+
+    public ErrorTerminationKind TerminationKind { get; }
+
+    public object? Value => ErrorRecord.TargetObject;
+
+    public Type CatchType => ErrorRecord.Exception.GetType();
+
+    public bool IsRecorded { get; private set; }
+
+    public void MarkRecorded() => IsRecorded = true;
+
+    public static ScriptThrowException FromRuntime(Exception exception) => new(
+        RuntimeErrorRecord.FromException(exception), ErrorTerminationKind.Statement);
+
+    public static ScriptThrowException FromError(
+        RuntimeErrorRecord errorRecord,
+        ErrorTerminationKind terminationKind) => new(errorRecord, terminationKind);
+
+    public static string Format(object? value) => RuntimeErrorRecord.FromThrow(value).Message;
 }

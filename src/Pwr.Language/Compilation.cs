@@ -76,12 +76,14 @@ public sealed class Compilation : IDisposable
                 [],
                 ExecutionEngine.Bytecode,
                 session.GetErrorsSince(errorStart),
-                virtualMachine.SuccessOutput);
+                virtualMachine.SuccessOutput,
+                session.GetErrorRecordsSince(errorStart));
         }
 
         var interpreter = new Interpreter(program, session);
         return new EvaluationResult(
-            interpreter.Evaluate(), [], ExecutionEngine.TreeInterpreter, session.GetErrorsSince(errorStart));
+            interpreter.Evaluate(), [], ExecutionEngine.TreeInterpreter, session.GetErrorsSince(errorStart),
+            StructuredErrors: session.GetErrorRecordsSince(errorStart));
     }
 
     /// <summary>

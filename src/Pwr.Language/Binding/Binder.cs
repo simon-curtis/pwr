@@ -127,6 +127,8 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
         syntax.Catches.Select(catchClause => new BoundCatchClause(
             catchClause.Types.Select(type =>
                 TypeSymbol.Lookup(type.Name.Text) ?? GetType(type.Name)).ToArray(),
+            semanticModel.GetSymbolInfo(catchClause).Symbol ??
+                new SemanticSymbol("$_", SemanticSymbolKind.Variable, TypeSymbol.Any),
             BindBlock(catchClause.Body))).ToArray(),
         syntax.FinallyClause is null ? null : BindBlock(syntax.FinallyClause.Body));
 

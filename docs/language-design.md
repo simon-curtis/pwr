@@ -298,11 +298,17 @@ normal region exit, `return`, labelled and unlabelled `break`/`continue`,
 explicit `throw`, rethrow, runtime failure, and cancellation. Before a transfer
 reaches its destination, every exited `finally` range runs from inner to outer;
 a nested region inside a running `finally` preserves the suspended outer
-transfer. Explicit throws select the first compatible catch by their PowerShell
-exception type (preserving a thrown exception object's concrete type), while an
-untyped catch is the fallback and runtime and
-cancellation exceptions bypass catches but still run cleanup. Uncaught script
-throws become error output at the evaluation boundary. Tail-call lowering is
+transfer. Explicit throws and eligible VM, conversion, parameter-binding, member,
+and host-command failures select the first compatible catch by their underlying
+exception type. An untyped catch is the fallback. Each catch receives the same
+structured `RuntimeErrorRecord` through its scoped `$_`/`$PSItem`; a bare
+`throw` preserves that record and exception identity. `$Error` stores records
+newest-first across persistent-session submissions and is bounded to 256 entries.
+Cancellation bypasses catches but still runs cleanup. Uncaught explicit throws
+terminate evaluation, while uncaught runtime and binding failures write an error
+and continue at the next statement. Non-terminating command errors do not enter
+catch unless `-ErrorAction Stop` or `$ErrorActionPreference = 'Stop'` escalates
+them. Tail-call lowering is
 disabled inside protected and handler bodies, and the session flushes globals
 after the unwind even when cancellation propagates. The tree-interpreter path
 uses the same typed-catch, rethrow, error-output, and finally rules when another

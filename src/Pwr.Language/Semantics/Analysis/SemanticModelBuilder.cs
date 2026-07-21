@@ -217,7 +217,21 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                 _types[constraint] = type;
                 _types[constraint.Name] = type;
             }
-            foreach (var child in clause.Body.Statements) BindStatement(child);
+            var currentError = new SemanticSymbol("$_", SemanticSymbolKind.Variable, TypeSymbol.Any);
+            var previousCurrentError = _variables.GetValueOrDefault("$_");
+            var previousPsItem = _variables.GetValueOrDefault("$PSItem");
+            _variables["$_"] = new VariableState(currentError, TypeSymbol.Any);
+            _variables["$PSItem"] = new VariableState(currentError, TypeSymbol.Any);
+            try
+            {
+                foreach (var child in clause.Body.Statements) BindStatement(child);
+            }
+            finally
+            {
+                RestoreVariable("$_", previousCurrentError);
+                RestoreVariable("$PSItem", previousPsItem);
+            }
+            Record(clause, TypeSymbol.Any, currentError);
         }
         if (statement.FinallyClause is not null)
             foreach (var child in statement.FinallyClause.Body.Statements) BindStatement(child);

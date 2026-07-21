@@ -32,6 +32,8 @@ performance, correctness, security, and documentation gates.
 
 <!-- Closed ticket links and one-line resolution gists are appended here. -->
 
+- [Catch filtered script and runtime failures](tickets/01-exception-filters-runtime-errors.md) — Typed catches, structured error records, statement termination, command-error escalation, rethrow identity, cancellation exclusions, and persistent-session behavior now agree across bytecode and fallback execution.
+
 ## Not yet specified
 
 - The exact built-in command inventory will be partitioned after the command

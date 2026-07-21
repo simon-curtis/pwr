@@ -16,6 +16,7 @@ internal sealed class BytecodeCompiler
     private readonly SemanticSymbol? _functionSymbol;
     private readonly IReadOnlySet<SemanticSymbol> _tailCallableFunctions;
     private readonly List<BytecodeExceptionRegion> _exceptionRegions = [];
+    private readonly List<BytecodeStatementRegion> _statementRegions = [];
     private int _localCount;
     private int _exceptionDepth;
     private int _finallyDepth;
@@ -95,7 +96,8 @@ internal sealed class BytecodeCompiler
                         parameter.ValueFromPipelineByPropertyName).ToArray(),
                     declaration.Parameters.Select(parameter => parameter.Validations).ToArray(),
                     suppliedSlots,
-                    functionCompiler._exceptionRegions.ToArray()));
+                    functionCompiler._exceptionRegions.ToArray(),
+                    functionCompiler._statementRegions.ToArray()));
             }
 
             var mainCompiler = new BytecodeCompiler(globalSlots, globals);
@@ -109,7 +111,8 @@ internal sealed class BytecodeCompiler
             mainCompiler.Emit(OpCode.Return);
             var entryPoint = new BytecodeFunction(
                 "<script>", mainCompiler._instructions.ToArray(), [], [], mainCompiler._localCount, TypeSymbol.Any,
-                exceptionRegions: mainCompiler._exceptionRegions.ToArray());
+                exceptionRegions: mainCompiler._exceptionRegions.ToArray(),
+                statementRegions: mainCompiler._statementRegions.ToArray());
             bytecode = new BytecodeProgram(entryPoint, functions, globals.ToArray());
             reason = null;
             return true;
@@ -123,6 +126,14 @@ internal sealed class BytecodeCompiler
     }
 
     private void CompileStatement(BoundStatement statement)
+    {
+        var start = _instructions.Count;
+        CompileStatementCore(statement);
+        var end = _instructions.Count;
+        if (end != start) _statementRegions.Add(new BytecodeStatementRegion(start, end));
+    }
+
+    private void CompileStatementCore(BoundStatement statement)
     {
         switch (statement)
         {
@@ -216,13 +227,16 @@ internal sealed class BytecodeCompiler
         var catches = new List<BytecodeCatchClause>();
         foreach (var clause in statement.Catches)
         {
+            var errorSlot = _localCount++;
+            _locals.Add(clause.CurrentError, errorSlot);
             var start = _instructions.Count;
             _exceptionDepth++;
             CompileStatement(clause.Body);
             _exceptionDepth--;
             leaves.Add(Emit(OpCode.Leave));
             var end = _instructions.Count;
-            catches.Add(new BytecodeCatchClause(clause.Types.Select(type => type.ClrType).ToArray(), start, end));
+            catches.Add(new BytecodeCatchClause(
+                clause.Types.Select(type => type.ClrType).ToArray(), errorSlot, start, end));
         }
 
         int? finallyStart = null;

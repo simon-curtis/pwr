@@ -4,12 +4,16 @@ namespace Pwr.Language.Runtime;
 
 public sealed class EvaluationSession : ISemanticResolver
 {
+    private const int MaximumErrorHistory = 256;
+
     internal Dictionary<string, VariableState> Variables { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly Dictionary<string, SessionFunction> _functions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, RuntimeCommand> _commands = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string?> _nativeCommands = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _errorOutput = [];
+    private readonly List<RuntimeErrorRecord> _errorOutputRecords = [];
+    private readonly List<RuntimeErrorRecord> _errorHistory = [];
 
     /// <summary>Cancellation observed by bytecode loops and command invocations.</summary>
     public CancellationToken CancellationToken { get; set; }
@@ -18,18 +22,27 @@ public sealed class EvaluationSession : ISemanticResolver
     {
         Variables["$LASTEXITCODE"] = new VariableState(
             TypeSymbol.Int, IsExplicitlyTyped: true, 0L);
+        Variables["$Error"] = new VariableState(TypeSymbol.Any, IsExplicitlyTyped: false, Array.Empty<object?>());
+        Variables["$ErrorActionPreference"] = new VariableState(
+            TypeSymbol.String, IsExplicitlyTyped: false, "Continue");
         RegisterCommand("Write-Output", context => new CommandResult(
             context.PipelineInput.Concat(context.Arguments), []));
         RegisterCommand("Out-String", context => CommandResult.FromOutput(string.Join(
             Environment.NewLine,
             (context.HasPipelineInput ? context.PipelineInput : context.Arguments)
                 .Select(value => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)))));
-        RegisterCommand("Write-Error", context => new CommandResult(
-            [],
-            (context.HasPipelineInput ? context.PipelineInput : context.Arguments)
-                .Select(value => Convert.ToString(
-                    value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty)
-                .ToArray()));
+        RegisterCommand(
+            "Write-Error",
+            context => new CommandResult(
+                [],
+                [Convert.ToString(
+                    context.BoundParameters["$Message"],
+                    System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty]),
+            parameters:
+            [
+                new CommandParameter("Message", TypeSymbol.String, Position: 0, Mandatory: true),
+                new CommandParameter("ErrorAction", TypeSymbol.String, Aliases: ["ea"]),
+            ]);
     }
 
     /// <summary>Registers or replaces a command available to subsequent compilations.</summary>
@@ -124,7 +137,9 @@ public sealed class EvaluationSession : ISemanticResolver
             name, outputType ?? TypeSymbol.Any, handler, module, normalizedParameters, normalizedDefaultSetName);
     }
 
-    internal object? GetVariable(string name) => Variables.GetValueOrDefault(name)?.Value;
+    internal object? GetVariable(string name) => name.Equals("$Error", StringComparison.OrdinalIgnoreCase)
+        ? _errorHistory.ToArray()
+        : Variables.GetValueOrDefault(name)?.Value;
 
     internal void SetVariable(string name, object? value, TypeSymbol type, bool isExplicitlyTyped)
     {
@@ -174,8 +189,7 @@ public sealed class EvaluationSession : ISemanticResolver
                 out var selectedParameterSetName,
                 out var bindingError))
             {
-                result = TrackCommandCompletion(new CommandResult([], [bindingError!]));
-                return true;
+                throw RuntimeErrorFactory.Binding(bindingError!);
             }
             result = command.Handler(new CommandContext(
                 convertedArguments,
@@ -184,7 +198,7 @@ public sealed class EvaluationSession : ISemanticResolver
                 hasPipelineInput,
                 CancellationToken,
                 selectedParameterSetName));
-            result = TrackCommandCompletion(result);
+            result = TrackCommandCompletion(result, GetErrorAction(boundParameters));
             return true;
         }
         if (TryResolveNativeCommand(name, out var executable))
@@ -243,7 +257,9 @@ public sealed class EvaluationSession : ISemanticResolver
         }
     }
 
-    private CommandResult TrackCommandCompletion(CommandResult result)
+    private CommandResult TrackCommandCompletion(
+        CommandResult result,
+        RuntimeErrorAction action = RuntimeErrorAction.Continue)
     {
         var reported = 0;
         return result with { Output = TrackOutput(result.Output, result.Errors) };
@@ -252,15 +268,55 @@ public sealed class EvaluationSession : ISemanticResolver
             IEnumerable<object?> output,
             IReadOnlyList<string> errors)
         {
+            var completed = false;
             try
             {
                 foreach (var value in output) yield return value;
+                completed = true;
             }
             finally
             {
-                if (Interlocked.Exchange(ref reported, 1) == 0) _errorOutput.AddRange(errors);
+                if (!completed) CompleteErrors(errors, allowThrow: false);
+            }
+            CompleteErrors(errors, allowThrow: true);
+        }
+
+        void CompleteErrors(IReadOnlyList<string> errors, bool allowThrow)
+        {
+            if (Interlocked.Exchange(ref reported, 1) != 0) return;
+            if (action == RuntimeErrorAction.Stop && errors.Count != 0)
+            {
+                var record = RuntimeErrorRecord.FromException(
+                    new PowerShellRuntimeException(errors[0]),
+                    "WriteErrorException");
+                if (allowThrow)
+                {
+                    throw ScriptThrowException.FromError(record, ErrorTerminationKind.Script);
+                }
+                RecordError(record, writeOutput: false);
+                return;
+            }
+            if (action != RuntimeErrorAction.Ignore)
+            {
+                foreach (var error in errors)
+                {
+                    RecordError(RuntimeErrorRecord.FromMessage(error),
+                        writeOutput: action == RuntimeErrorAction.Continue);
+                }
             }
         }
+    }
+
+    private RuntimeErrorAction GetErrorAction(IReadOnlyDictionary<string, object?> boundParameters)
+    {
+        var value = boundParameters.GetValueOrDefault("$ErrorAction") ??
+            GetVariable("$ErrorActionPreference") ?? "Continue";
+        return Enum.TryParse<RuntimeErrorAction>(
+            Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+            ignoreCase: true,
+            out var action)
+            ? action
+            : RuntimeErrorAction.Continue;
     }
 
     internal void SetLastExitCode(int exitCode) => Variables["$LASTEXITCODE"] = new(
@@ -271,7 +327,43 @@ public sealed class EvaluationSession : ISemanticResolver
     internal IReadOnlyList<string> GetErrorsSince(int index) =>
         index >= _errorOutput.Count ? [] : _errorOutput[index..].ToArray();
 
-    internal void ReportError(string error) => _errorOutput.Add(error);
+    internal IReadOnlyList<RuntimeErrorRecord> GetErrorRecordsSince(int index) =>
+        index >= _errorOutputRecords.Count ? [] : _errorOutputRecords[index..].ToArray();
+
+    internal IReadOnlyList<RuntimeErrorRecord> GetErrorHistory() => _errorHistory.ToArray();
+
+    internal void ReportError(string error) => RecordError(RuntimeErrorRecord.FromMessage(error), writeOutput: true);
+
+    internal void RecordError(ScriptThrowException exception, bool writeOutput)
+    {
+        if (!exception.IsRecorded)
+        {
+            AddToErrorHistory(exception.ErrorRecord);
+            exception.MarkRecorded();
+        }
+        if (writeOutput) WriteError(exception.ErrorRecord);
+    }
+
+    internal void RecordError(RuntimeErrorRecord error, bool writeOutput)
+    {
+        AddToErrorHistory(error);
+        if (writeOutput) WriteError(error);
+    }
+
+    private void AddToErrorHistory(RuntimeErrorRecord error)
+    {
+        _errorHistory.Insert(0, error);
+        if (_errorHistory.Count > MaximumErrorHistory)
+        {
+            _errorHistory.RemoveRange(MaximumErrorHistory, _errorHistory.Count - MaximumErrorHistory);
+        }
+    }
+
+    private void WriteError(RuntimeErrorRecord error)
+    {
+        _errorOutput.Add(error.Message);
+        _errorOutputRecords.Add(error);
+    }
 
     public bool TryResolveType(string name, out TypeSymbol type)
     {
@@ -414,5 +506,13 @@ public sealed class EvaluationSession : ISemanticResolver
 }
 
 internal sealed record VariableState(TypeSymbol Type, bool IsExplicitlyTyped, object? Value);
+
+internal enum RuntimeErrorAction : byte
+{
+    Continue,
+    SilentlyContinue,
+    Ignore,
+    Stop,
+}
 
 internal sealed record SessionFunction(BytecodeFunction Function, BytecodeProgram Program);

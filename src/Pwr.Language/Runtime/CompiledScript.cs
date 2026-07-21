@@ -50,7 +50,8 @@ public sealed class CompiledScript
                 [],
                 ExecutionEngine.TieredJit,
                 session.GetErrorsSince(errorStart),
-                [value]);
+                [value],
+                session.GetErrorRecordsSince(errorStart));
         }
         var virtualMachine = new VirtualMachine(_program, session, _numericInterpreterProgram);
         var interpretedValue = virtualMachine.Execute();
@@ -59,7 +60,8 @@ public sealed class CompiledScript
             [],
             ExecutionEngine.Bytecode,
             session.GetErrorsSince(errorStart),
-            virtualMachine.SuccessOutput);
+            virtualMachine.SuccessOutput,
+            session.GetErrorRecordsSince(errorStart));
     }
 }
 

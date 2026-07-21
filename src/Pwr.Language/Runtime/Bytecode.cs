@@ -96,7 +96,9 @@ internal sealed record MemberCallSite(string Name, int ArgumentCount, bool IsSta
 
 internal sealed record ParameterConversionSite(string Name, TypeSymbol Type);
 
-internal sealed record BytecodeCatchClause(IReadOnlyList<Type> Types, int Start, int End);
+internal sealed record BytecodeCatchClause(IReadOnlyList<Type> Types, int ErrorSlot, int Start, int End);
+
+internal sealed record BytecodeStatementRegion(int Start, int End);
 
 internal sealed record BytecodeExceptionRegion(
     int TryStart,
@@ -114,6 +116,10 @@ internal sealed record BytecodeExceptionRegion(
 
     public bool IsInFinally(int instruction) =>
         FinallyStart is { } start && FinallyEnd is { } end && instruction >= start && instruction < end;
+
+    public int End => Math.Max(
+        TryEnd,
+        Math.Max(Catches.Count == 0 ? TryEnd : Catches.Max(clause => clause.End), FinallyEnd ?? TryEnd));
 }
 
 internal sealed class BytecodeFunction(
@@ -131,7 +137,8 @@ internal sealed class BytecodeFunction(
     IReadOnlyList<bool>? valueFromPipelineByPropertyNameParameters = null,
     IReadOnlyList<IReadOnlyList<ParameterValidationMetadata>>? parameterValidations = null,
     IReadOnlyList<int>? parameterSuppliedSlots = null,
-    IReadOnlyList<BytecodeExceptionRegion>? exceptionRegions = null)
+    IReadOnlyList<BytecodeExceptionRegion>? exceptionRegions = null,
+    IReadOnlyList<BytecodeStatementRegion>? statementRegions = null)
 {
     public string Name { get; } = name;
     public Instruction[] Instructions { get; } = instructions;
@@ -157,6 +164,7 @@ internal sealed class BytecodeFunction(
     public IReadOnlyList<int> ParameterSuppliedSlots { get; } = parameterSuppliedSlots ??
         Enumerable.Repeat(-1, parameterNames.Count).ToArray();
     public IReadOnlyList<BytecodeExceptionRegion> ExceptionRegions { get; } = exceptionRegions ?? [];
+    public IReadOnlyList<BytecodeStatementRegion> StatementRegions { get; } = statementRegions ?? [];
     public IReadOnlyList<RuntimeParameterMetadata> RuntimeParameters { get; } = parameterNames.Select((name, index) =>
         new RuntimeParameterMetadata(
             name,

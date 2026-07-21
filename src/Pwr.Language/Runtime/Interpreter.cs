@@ -1,4 +1,6 @@
 using System.Collections;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using Pwr.Language.Binding;
 using Pwr.Language.Semantics;
 using Pwr.Language.Syntax;
@@ -8,6 +10,7 @@ namespace Pwr.Language.Runtime;
 internal sealed class Interpreter(BoundProgram program, EvaluationSession session)
 {
     private readonly Stack<ScriptThrowException> _caughtExceptions = [];
+    private int _protectedDepth;
     private readonly Dictionary<string, BoundFunctionDeclaration> _functions =
         program.Statements.OfType<BoundFunctionDeclaration>().ToDictionary(
             function => function.Function.Name,
@@ -46,7 +49,12 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         }
         catch (ScriptThrowException exception)
         {
-            session.ReportError(ScriptThrowException.Format(exception.Value));
+            session.RecordError(exception, writeOutput: true);
+            return null;
+        }
+        catch (Exception exception) when (IsRuntimeFailure(exception))
+        {
+            session.RecordError(ScriptThrowException.FromRuntime(exception), writeOutput: true);
             return null;
         }
     }
@@ -163,7 +171,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
     {
         BoundErrorExpression => null,
         BoundLiteralExpression literal => literal.Value,
-        BoundVariableExpression variable => session.Variables[variable.Variable.Name].Value,
+        BoundVariableExpression variable => session.GetVariable(variable.Variable.Name),
         BoundUnaryExpression unary => EvaluateUnaryExpression(unary),
         BoundBinaryExpression binary => EvaluateBinaryExpression(binary),
         BoundCallExpression call => EvaluateCall(call),
@@ -329,33 +337,64 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
 
     private object? EvaluateTry(BoundTryStatement statement)
     {
+        _protectedDepth++;
         try
         {
             return EvaluateStatement(statement.Body);
         }
         catch (ScriptThrowException signal)
         {
-            var exceptionType = signal.Value is Exception exception
-                ? exception.GetType()
-                : signal.GetType();
-            var clause = statement.Catches.FirstOrDefault(candidate => candidate.Types.Count == 0 ||
-                candidate.Types.Any(type => type.ClrType.IsAssignableFrom(exceptionType)));
-            if (clause is null) throw;
-            _caughtExceptions.Push(signal);
-            try
-            {
-                return EvaluateStatement(clause.Body);
-            }
-            finally
-            {
-                _ = _caughtExceptions.Pop();
-            }
+            return EvaluateCatch(statement, signal);
+        }
+        catch (Exception exception) when (IsRuntimeFailure(exception))
+        {
+            return EvaluateCatch(statement, ScriptThrowException.FromRuntime(exception));
         }
         finally
         {
-            if (statement.FinallyBody is not null) _ = EvaluateStatement(statement.FinallyBody);
+            try
+            {
+                if (statement.FinallyBody is not null) _ = EvaluateStatement(statement.FinallyBody);
+            }
+            finally
+            {
+                _protectedDepth--;
+            }
         }
     }
+
+    private object? EvaluateCatch(BoundTryStatement statement, ScriptThrowException signal)
+    {
+        session.RecordError(signal, writeOutput: false);
+        var clause = statement.Catches.FirstOrDefault(candidate => candidate.Types.Count == 0 ||
+            candidate.Types.Any(type => type.ClrType.IsAssignableFrom(signal.CatchType)));
+        if (clause is null) throw signal;
+        var savedCurrentError = session.Variables.GetValueOrDefault("$_");
+        var savedPsItem = session.Variables.GetValueOrDefault("$PSItem");
+        session.Variables["$_"] = new(TypeSymbol.Any, false, signal.ErrorRecord);
+        session.Variables["$PSItem"] = new(TypeSymbol.Any, false, signal.ErrorRecord);
+        _caughtExceptions.Push(signal);
+        try
+        {
+            return EvaluateStatement(clause.Body);
+        }
+        finally
+        {
+            _ = _caughtExceptions.Pop();
+            RestoreRuntimeVariable("$_", savedCurrentError);
+            RestoreRuntimeVariable("$PSItem", savedPsItem);
+        }
+    }
+
+    private void RestoreRuntimeVariable(string name, VariableState? state)
+    {
+        if (state is null) session.Variables.Remove(name);
+        else session.Variables[name] = state;
+    }
+
+    private static bool IsRuntimeFailure(Exception exception) =>
+        RuntimeErrorFactory.IsCatchable(exception) && exception is not (
+            BreakSignal or ContinueSignal or ReturnSignal or ExitSignal);
 
     private object? EvaluatePipeline(BoundPipelineExpression expression)
     {
@@ -525,10 +564,9 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             out var selectedSetName);
         if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
         {
-            session.ReportError(resolution == ParameterSetResolution.NoMatch
+            throw RuntimeErrorFactory.Binding(resolution == ParameterSetResolution.NoMatch
                 ? $"Arguments do not match any parameter set for function '{function.Function.Name}'."
                 : $"Parameter set cannot be resolved for function '{function.Function.Name}' using the specified arguments.");
-            return null;
         }
         var saved = new Dictionary<string, VariableState?>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < function.Parameters.Count; index++)
@@ -550,9 +588,8 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                     : arguments[index];
                 if (!PowerShellValueConverter.TryConvert(argumentValue, parameter.Type, out var converted))
                 {
-                    session.ReportError(PowerShellValueConverter.CreateBindingError(
+                    throw RuntimeErrorFactory.Binding(PowerShellValueConverter.CreateBindingError(
                         "function", function.Function.Name, parameter.Name, argumentValue, parameter.Type));
-                    return null;
                 }
                 if (!ParameterValidator.TryValidate(
                     "function",
@@ -562,8 +599,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                     parameter.Validations,
                     out var validationError))
                 {
-                    session.ReportError(validationError!);
-                    return null;
+                    throw RuntimeErrorFactory.Binding(validationError!);
                 }
                 convertedArguments[index] = converted;
             }
@@ -573,9 +609,8 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 if (!supplied[index] && ParameterSetResolver.IsMandatory(
                     index, selectedSetName, parameterSets, mandatoryParameters))
                 {
-                    session.ReportError(
+                    throw RuntimeErrorFactory.Binding(
                         $"Missing mandatory parameter '{parameter.Name}' for function '{function.Function.Name}'.");
-                    return null;
                 }
                 _ = PowerShellValueConverter.TryConvert(null, parameter.Type, out var omittedValue);
                 session.Variables[parameter.Name] = new(
@@ -594,9 +629,8 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 var value = EvaluateExpression(defaultValue);
                 if (!PowerShellValueConverter.TryConvert(value, parameter.Type, out var converted))
                 {
-                    session.ReportError(PowerShellValueConverter.CreateBindingError(
+                    throw RuntimeErrorFactory.Binding(PowerShellValueConverter.CreateBindingError(
                         "function", function.Function.Name, parameter.Name, value, parameter.Type));
-                    return null;
                 }
                 session.Variables[parameter.Name] = new(
                     parameter.Type,
@@ -650,7 +684,22 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         object? result = null;
         foreach (var statement in statements)
         {
-            var statementResult = EvaluateStatement(statement);
+            object? statementResult;
+            try
+            {
+                statementResult = EvaluateStatement(statement);
+            }
+            catch (ScriptThrowException exception) when (
+                _protectedDepth == 0 && exception.TerminationKind == ErrorTerminationKind.Statement)
+            {
+                session.RecordError(exception, writeOutput: true);
+                continue;
+            }
+            catch (Exception exception) when (_protectedDepth == 0 && IsRuntimeFailure(exception))
+            {
+                session.RecordError(ScriptThrowException.FromRuntime(exception), writeOutput: true);
+                continue;
+            }
             if (statement is not (BoundVariableDeclaration or BoundAssignmentStatement or
                 BoundFunctionDeclaration or BoundBreakStatement or BoundContinueStatement))
             {
@@ -747,13 +796,21 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                 var parameters = method.GetParameters();
                 var converted = arguments.Select((argument, index) =>
                     ConvertValue(argument, parameters[index].ParameterType)).ToArray();
-                return method.Invoke(receiver, converted);
+                try
+                {
+                    return method.Invoke(receiver, converted);
+                }
+                catch (TargetInvocationException exception) when (exception.InnerException is not null)
+                {
+                    ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
+                    throw;
+                }
             }
             catch (ArgumentException) { }
             catch (InvalidCastException) { }
             catch (FormatException) { }
         }
-        return null;
+        throw new MissingMethodException(type.FullName, name);
     }
 
     private object? ReadTarget(BoundExpression target) => target switch
@@ -793,9 +850,17 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
     private static object? ConvertValue(object? value, Type type)
     {
         if (value is null || type.IsInstanceOfType(value)) return value;
-        if (type.IsEnum) return Enum.Parse(type, Convert.ToString(value,
-            System.Globalization.CultureInfo.InvariantCulture)!, true);
-        return Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture);
+        try
+        {
+            if (type.IsEnum) return Enum.Parse(type, Convert.ToString(value,
+                System.Globalization.CultureInfo.InvariantCulture)!, true);
+            return Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException or OverflowException)
+        {
+            throw new InvalidCastException(
+                $"Cannot convert value '{value}' to type '{type.FullName}'.", exception);
+        }
     }
 
     private static bool MatchesLabel(string? signalLabel, string? loopLabel) =>

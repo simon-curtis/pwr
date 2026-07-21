@@ -74,7 +74,7 @@ internal sealed class VirtualMachine
         }
         catch (ScriptThrowException exception)
         {
-            _session.ReportError(ScriptThrowException.Format(exception.Value));
+            _session.RecordError(exception, writeOutput: true);
             result = VmValue.Null;
         }
         finally
@@ -134,7 +134,14 @@ internal sealed class VirtualMachine
                 case TransferKind.Jump:
                     if (transfer.CatchClause is not null && transfer.Exception is ScriptThrowException caught)
                     {
+                        locals[transfer.CatchClause.ErrorSlot] = VmValue.FromObject(caught.ErrorRecord);
                         caughtExceptions.Push(new CaughtExceptionContext(transfer.CatchClause, caught));
+                    }
+                    else if (transfer.Exception is ScriptThrowException statementError)
+                    {
+                        _session.RecordError(statementError, writeOutput: true);
+                        RefreshErrorVariable();
+                        stack.Clear();
                     }
                     instructionPointer = transfer.Target;
                     break;
@@ -175,27 +182,63 @@ internal sealed class VirtualMachine
         void BeginExceptionTransfer(Exception exception, int source)
         {
             BytecodeCatchClause? catchClause = null;
-            if (exception is ScriptThrowException scriptException)
+            var scriptException = exception switch
             {
-                var exceptionType = scriptException.Value is Exception thrownException
-                    ? thrownException.GetType()
-                    : scriptException.GetType();
+                ScriptThrowException existing => existing,
+                _ when !RuntimeErrorFactory.IsCatchable(exception) => null,
+                _ => ScriptThrowException.FromRuntime(exception),
+            };
+            if (scriptException is not null)
+            {
+                _session.RecordError(scriptException, writeOutput: false);
+                RefreshErrorVariable();
                 catchClause = function.ExceptionRegions
                     .Where(region => region.IsInTry(source))
                     .OrderBy(region => region.TryEnd - region.TryStart)
                     .SelectMany(region => region.Catches)
                     .FirstOrDefault(clause => clause.Types.Count == 0 || clause.Types.Any(type =>
-                        type.IsAssignableFrom(exceptionType)));
+                        type.IsAssignableFrom(scriptException.CatchType)));
+                exception = scriptException;
             }
+            var statementTarget = catchClause is null &&
+                scriptException?.TerminationKind == ErrorTerminationKind.Statement
+                ? FindStatementTarget(source)
+                : -1;
             BeginTransfer(new PendingTransfer(
-                catchClause is null ? TransferKind.Exception : TransferKind.Jump,
-                catchClause?.Start ?? -1,
+                catchClause is null && statementTarget < 0 ? TransferKind.Exception : TransferKind.Jump,
+                catchClause?.Start ?? statementTarget,
                 VmValue.Null,
                 exception,
                 catchClause,
                 [],
                 0,
                 null), source);
+        }
+
+        int FindStatementTarget(int source)
+        {
+            var protectedEnd = function.ExceptionRegions
+                .Where(region => region.Contains(source))
+                .Select(region => region.End)
+                .DefaultIfEmpty(source + 1)
+                .Max();
+            return function.StatementRegions
+                .Where(region => source >= region.Start && source < region.End && region.End >= protectedEnd)
+                .OrderBy(region => region.End - region.Start)
+                .Select(region => region.End)
+                .DefaultIfEmpty(-1)
+                .First();
+        }
+
+        void RefreshErrorVariable()
+        {
+            for (var index = 0; index < currentProgram.Globals.Count; index++)
+            {
+                if (currentProgram.Globals[index].Name.Equals("$Error", StringComparison.OrdinalIgnoreCase))
+                {
+                    globals[index] = VmValue.FromObject(_session.GetErrorHistory());
+                }
+            }
         }
 
         while ((uint)instructionPointer < (uint)instructions.Length)
@@ -247,9 +290,8 @@ internal sealed class VirtualMachine
                         var unconverted = stack.Pop().ToObject();
                         if (!PowerShellValueConverter.TryConvert(unconverted, conversionSite.Type, out var converted))
                         {
-                            _session.ReportError(PowerShellValueConverter.CreateBindingError(
+                            throw RuntimeErrorFactory.Binding(PowerShellValueConverter.CreateBindingError(
                                 "function", function.Name, conversionSite.Name, unconverted, conversionSite.Type));
-                            return Complete(VmValue.Null);
                         }
                         stack.Push(VmValue.FromObject(converted));
                         break;
@@ -360,8 +402,7 @@ internal sealed class VirtualMachine
                             tailCallSite.ArgumentCount,
                             out var bindingError))
                         {
-                            _session.ReportError(bindingError!);
-                            return Complete(VmValue.Null);
+                            throw RuntimeErrorFactory.Binding(bindingError!);
                         }
                         cancellationToken.ThrowIfCancellationRequested();
                         function = tailFunction;
@@ -372,8 +413,8 @@ internal sealed class VirtualMachine
                         var sessionTailSite = (CallSite)instruction.Data!;
                         if (!_session.TryGetFunction(sessionTailSite.Name, out var sessionTailFunction))
                         {
-                            _session.ReportError($"Function '{sessionTailSite.Name}' is no longer available.");
-                            return Complete(VmValue.Null);
+                            throw ScriptThrowException.FromRuntime(new InvalidOperationException(
+                                $"Function '{sessionTailSite.Name}' is no longer available."));
                         }
                         if (locals.Length < sessionTailFunction.Function.LocalCount)
                         {
@@ -387,8 +428,7 @@ internal sealed class VirtualMachine
                             sessionTailSite.ArgumentCount,
                             out var sessionBindingError))
                         {
-                            _session.ReportError(sessionBindingError!);
-                            return Complete(VmValue.Null);
+                            throw RuntimeErrorFactory.Binding(sessionBindingError!);
                         }
                         cancellationToken.ThrowIfCancellationRequested();
                         if (!ReferenceEquals(currentProgram, sessionTailFunction.Program))
@@ -482,6 +522,7 @@ internal sealed class VirtualMachine
                 : InvokeRegistered(
                     callingProgram, callingGlobals, registered, arguments, callSite.ParameterNames);
         }
+        SynchronizePreferenceVariables(callingProgram, callingGlobals);
         if (_session.TryInvokeCommand(
             callSite.Name,
             arguments,
@@ -544,6 +585,18 @@ internal sealed class VirtualMachine
             {
                 globals[index] = VmValue.FromObject(_session.GetVariable("$LASTEXITCODE"));
                 return;
+            }
+        }
+    }
+
+    private void SynchronizePreferenceVariables(BytecodeProgram program, VmValue[] globals)
+    {
+        for (var index = 0; index < program.Globals.Count; index++)
+        {
+            var metadata = program.Globals[index];
+            if (metadata.Name.Equals("$ErrorActionPreference", StringComparison.OrdinalIgnoreCase))
+            {
+                _session.SetVariable(metadata.Name, globals[index].ToObject(), metadata.Type, metadata.IsExplicitlyTyped);
             }
         }
     }
@@ -626,28 +679,26 @@ internal sealed class VirtualMachine
             var slot = suppliedName is null ? nextPositional++ : FindParameter(function, suppliedName);
             if ((uint)slot >= (uint)function.ParameterNames.Count)
             {
-                _session.ReportError(suppliedName is null
+                throw RuntimeErrorFactory.Binding(suppliedName is null
                     ? $"Function '{function.Name}' received too many positional arguments."
                     : slot == -2
                         ? $"Parameter name '{suppliedName}' is ambiguous for function '{function.Name}'."
                         : $"Function '{function.Name}' has no parameter named '{suppliedName}'.");
-                return false;
             }
             if (supplied[slot])
             {
-                _session.ReportError($"Parameter '{function.ParameterNames[slot]}' is specified more than once.");
-                return false;
+                throw RuntimeErrorFactory.Binding(
+                    $"Parameter '{function.ParameterNames[slot]}' is specified more than once.");
             }
             if (!PowerShellValueConverter.TryConvert(
                 arguments[index], function.ParameterTypes[slot], out var converted))
             {
-                _session.ReportError(PowerShellValueConverter.CreateBindingError(
+                throw RuntimeErrorFactory.Binding(PowerShellValueConverter.CreateBindingError(
                     "function",
                     function.Name,
                     function.ParameterNames[slot],
                     arguments[index],
                     function.ParameterTypes[slot]));
-                return false;
             }
             locals[slot] = VmValue.FromObject(converted);
             supplied[slot] = true;
@@ -667,8 +718,7 @@ internal sealed class VirtualMachine
                 function.ParameterValidations[slot],
                 out var validationError))
             {
-                _session.ReportError(validationError!);
-                return false;
+                throw RuntimeErrorFactory.Binding(validationError!);
             }
         }
         string? selectedSetName = null;
@@ -683,10 +733,9 @@ internal sealed class VirtualMachine
                 out selectedSetName);
             if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
             {
-                _session.ReportError(resolution == ParameterSetResolution.NoMatch
+                throw RuntimeErrorFactory.Binding(resolution == ParameterSetResolution.NoMatch
                     ? $"Arguments do not match any parameter set for function '{function.Name}'."
                     : $"Parameter set cannot be resolved for function '{function.Name}' using the specified arguments.");
-                return false;
             }
         }
         for (var slot = 0; slot < function.ParameterNames.Count; slot++)
@@ -698,9 +747,8 @@ internal sealed class VirtualMachine
             {
                 continue;
             }
-            _session.ReportError(
+            throw RuntimeErrorFactory.Binding(
                 $"Missing mandatory parameter '{function.ParameterNames[slot]}' for function '{function.Name}'.");
-            return false;
         }
         for (var slot = 0; slot < function.ParameterNames.Count; slot++)
         {
@@ -794,13 +842,21 @@ internal sealed class VirtualMachine
                 var parameters = method.GetParameters();
                 var converted = arguments.Select((argument, index) =>
                     ConvertValue(argument, parameters[index].ParameterType)).ToArray();
-                return method.Invoke(site.IsStatic ? null : receiver, converted);
+                try
+                {
+                    return method.Invoke(site.IsStatic ? null : receiver, converted);
+                }
+                catch (TargetInvocationException exception) when (exception.InnerException is not null)
+                {
+                    ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
+                    throw;
+                }
             }
             catch (ArgumentException) { }
             catch (InvalidCastException) { }
             catch (FormatException) { }
         }
-        return null;
+        throw new MissingMethodException(type.FullName, site.Name);
     }
 
     private static VmValue ApplyUnary(VmValue value, BytecodeUnaryOperator operation) => operation switch
@@ -861,12 +917,20 @@ internal sealed class VirtualMachine
     private static object? ConvertValue(object? value, Type type)
     {
         if (value is null || type.IsInstanceOfType(value)) return value;
-        if (type.IsEnum)
+        try
         {
-            return Enum.Parse(type, Convert.ToString(value,
-                System.Globalization.CultureInfo.InvariantCulture)!, ignoreCase: true);
+            if (type.IsEnum)
+            {
+                return Enum.Parse(type, Convert.ToString(value,
+                    System.Globalization.CultureInfo.InvariantCulture)!, ignoreCase: true);
+            }
+            return Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture);
         }
-        return Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture);
+        catch (Exception exception) when (exception is ArgumentException or FormatException or OverflowException)
+        {
+            throw new InvalidCastException(
+                $"Cannot convert value '{value}' to type '{type.FullName}'.", exception);
+        }
     }
 
     private enum TransferKind : byte
@@ -1061,6 +1125,8 @@ internal sealed class VirtualMachine
         }
 
         public VmValue Peek() => _values[_count - 1];
+
+        public void Clear() => _count = 0;
 
         public void EnsureCapacity(int capacity)
         {

@@ -2019,6 +2019,215 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_RuntimeFailuresSelectTypedCatchesAndExposeErrorRecords()
+    {
+        const string source = """
+            try { 1 / 0 }
+            catch [System.DivideByZeroException] {
+                $_.Exception.GetType().Name
+                $PSItem.FullyQualifiedErrorId
+                $_.Category
+            }
+            try { [int]'not-an-integer' }
+            catch [System.InvalidCastException] { $_.Exception.GetType().Name }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo(
+            [(object?)"DivideByZeroException", "DivideByZeroException",
+                RuntimeErrorCategory.InvalidOperation, "InvalidCastException"]);
+        await Assert.That(result.ErrorOutput).IsEmpty();
+    }
+
+    [Test]
+    public async Task Evaluate_HostRuntimeAndBindingFailuresAreCatchable()
+    {
+        var invoked = false;
+        var session = new EvaluationSession();
+        session.RegisterCommand("Invoke-Failure", _ =>
+            throw new InvalidOperationException("host failed"));
+        session.RegisterCommand(
+            "Set-Count",
+            _ =>
+            {
+                invoked = true;
+                return CommandResult.FromOutput();
+            },
+            parameters: [new CommandParameter("Count", TypeSymbol.Int, Position: 0, Mandatory: true)]);
+        const string source = """
+            try { Invoke-Failure }
+            catch [System.InvalidOperationException] { $_.FullyQualifiedErrorId }
+            try { Set-Count nope }
+            catch [System.ArgumentException] { $_.FullyQualifiedErrorId }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Output).IsEquivalentTo(
+            [(object?)"InvalidOperationException", "ParameterBindingException"]);
+        await Assert.That(invoked).IsFalse();
+        await Assert.That(result.ErrorOutput).IsEmpty();
+    }
+
+    [Test]
+    public async Task Evaluate_RethrowPreservesTheErrorRecordAndUpdatesErrorHistory()
+    {
+        var observed = new List<object?>();
+        var thrown = new ArgumentException("original");
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Get-Exception",
+            _ => CommandResult.FromOutput(thrown),
+            TypeSymbol.Any);
+        session.RegisterCommand(
+            "Save-Error",
+            context =>
+            {
+                observed.Add(context.Arguments[0]);
+                return CommandResult.FromOutput();
+            },
+            parameters: [new CommandParameter("Value", TypeSymbol.Any, Position: 0, Mandatory: true)]);
+        const string source = """
+            try {
+                try { throw (Get-Exception) }
+                catch [System.ArgumentException] { Save-Error $_; throw }
+            }
+            catch [System.ArgumentException] { Save-Error $Error[0] }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.ErrorOutput).IsEmpty();
+        await Assert.That(observed).Count().IsEqualTo(2);
+        await Assert.That(ReferenceEquals(observed[0], observed[1])).IsTrue();
+        await Assert.That(ReferenceEquals(((RuntimeErrorRecord)observed[0]!).Exception, thrown)).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_StatementTerminatingRuntimeFailureContinuesAtNextStatement()
+    {
+        const string source = """
+            'before'
+            1 / 0
+            'after'
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"before", "after"]);
+        await Assert.That(result.ErrorOutput).Count().IsEqualTo(1);
+        await Assert.That(result.ErrorRecords).Count().IsEqualTo(1);
+        await Assert.That(result.ErrorRecords[0].Exception).IsTypeOf<DivideByZeroException>();
+    }
+
+    [Test]
+    public async Task Evaluate_ExplicitThrowTerminatesScriptAfterFinally()
+    {
+        const string source = """
+            try { throw 'stop' } finally { 'finally' }
+            'unreachable'
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"finally"]);
+        await Assert.That(result.ErrorOutput).IsEquivalentTo(["stop"]);
+        await Assert.That(result.ErrorRecords[0].Category)
+            .IsEqualTo(RuntimeErrorCategory.OperationStopped);
+    }
+
+    [Test]
+    public async Task Evaluate_WriteErrorOnlyEntersCatchWhenEscalated()
+    {
+        const string source = """
+            try { Write-Error ordinary; 'continued' } catch { 'wrong-catch' }
+            try { Write-Error stopped -ErrorAction Stop; 'unreachable' }
+            catch { $_.FullyQualifiedErrorId }
+            $ErrorActionPreference = 'Stop'
+            try { Write-Error preferred }
+            catch { $_.FullyQualifiedErrorId }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Output).IsEquivalentTo(
+            [(object?)"continued", "WriteErrorException", "WriteErrorException"]);
+        await Assert.That(result.ErrorOutput).IsEquivalentTo(["ordinary"]);
+        await Assert.That(result.ErrorRecords).Count().IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Evaluate_ErrorHistoryPersistsNewestFirstAndIsBounded()
+    {
+        var session = new EvaluationSession();
+        for (var index = 0; index < 260; index++)
+        {
+            _ = Compilation.CreateScript($"Write-Error error-{index}").Evaluate(session);
+        }
+
+        var result = Compilation.CreateScript("$Error").Evaluate(session);
+        var history = (object?[])result.Value!;
+
+        await Assert.That(history).Count().IsEqualTo(256);
+        await Assert.That(((RuntimeErrorRecord)history[0]!).Message).IsEqualTo("error-259");
+        await Assert.That(((RuntimeErrorRecord)history[^1]!).Message).IsEqualTo("error-4");
+    }
+
+    [Test]
+    public async Task Evaluate_RuntimeFailureFallbackHasCatchAndFinallyParity()
+    {
+        const string source = """
+            switch (0) { { $false } { } }
+            try { 1 / 0 }
+            catch [System.DivideByZeroException] { $_.FullyQualifiedErrorId }
+            finally { $fallbackDone = $true }
+            """;
+        var session = new EvaluationSession();
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsEqualTo("DivideByZeroException");
+        await Assert.That(result.ErrorOutput).IsEmpty();
+        await Assert.That((bool)Compilation.CreateScript("$fallbackDone").Evaluate(session).Value!)
+            .IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_CancellationBypassesCatchButRunsFinally()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var session = new EvaluationSession { CancellationToken = cancellation.Token };
+        var wasCanceled = false;
+
+        try
+        {
+            _ = Compilation.CreateScript(
+                    "$caught = $false; $done = $false; try { while ($true) {} } catch { $caught = $true } finally { $done = $true }")
+                .Evaluate(session);
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        session.CancellationToken = CancellationToken.None;
+        var state = Compilation.CreateScript("@($caught, $done)").Evaluate(session);
+        await Assert.That(wasCanceled).IsTrue();
+        await Assert.That((object?[])state.Value!).IsEquivalentTo([(object?)false, true]);
+    }
+
+    [Test]
     public async Task Evaluate_CancellationRunsFinallyAndPersistsCleanup()
     {
         using var cancellation = new CancellationTokenSource();

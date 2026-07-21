@@ -90,7 +90,9 @@ Typed user-function arguments pass through the same runtime converter used by
 registered commands before a function body or tail-call target executes. This
 applies to ordinary bytecode frames, interpreter fallback, tail-frame rebinding,
 and functions invoked from later REPL submissions. A failed conversion writes a
-binding error without executing the function body. `[Alias(...)]` names join
+catchable, statement-terminating binding error without executing the function
+body; outside a protected region, execution resumes at the next statement.
+`[Alias(...)]` names join
 canonical parameter names in case-insensitive exact and unique-prefix lookup;
 binding always records the canonical name. `[Parameter(Mandatory = $true)]`
 requires an explicitly supplied positional or named value. Missing mandatory
@@ -128,21 +130,29 @@ including case sensitivity, collection input, per-item defaults, all matching
 clauses, scoped `$_`/`$PSItem`, labels, and switch-local `break`/`continue`.
 Predicate scriptblock clauses intentionally retain the tree-interpreter path.
 `try`/`catch`/`finally` and `throw` lower to bytecode exception regions. Typed
-catches select the PowerShell exception type, uncaught throws write error
-output, and `finally` runs on normal completion, rethrow, cancellation, `return`, and
+catches select the underlying exception type for explicit throws, conversions,
+arithmetic, parameter binding, host-command failures, and other eligible runtime
+errors. Catch blocks receive a structured `RuntimeErrorRecord` through `$_` and
+`$PSItem`; `$Error` retains the newest 256 records across REPL submissions.
+Uncaught explicit throws terminate the script, while uncaught runtime and binding
+failures write error output and resume at the next statement. `Write-Error`
+remains non-terminating unless `-ErrorAction Stop` or
+`$ErrorActionPreference = 'Stop'` escalates it into a catchable terminating
+error. `finally` runs on normal completion, rethrow, cancellation, `return`, and
 labelled or unlabelled `break`/`continue`. Nested regions unwind from inner to
 outer; tail-position calls protected by a region remain ordinary calls so their
 cleanup cannot be skipped. Session globals are committed after cleanup even
-when cancellation escapes. The REPL buffers parser-incomplete input and
+when cancellation escapes; cancellation itself bypasses script catches. The
+tree-interpreter fallback uses the same error and unwind model. The REPL buffers parser-incomplete input and
 displays a continuation prompt for multi-line submissions.
 
 ### Current runtime limits
 
 PWR is not yet a complete PowerShell replacement. Predicate-scriptblock
 `switch` clauses and the remaining explicitly unsupported bound constructs use
-the tree interpreter. Exception filters are not implemented, and typed catches
-currently handle explicit script throws; VM/runtime failures and cancellation
-run `finally` but bypass script catches. The built-in command catalog is broader
+the tree interpreter. PowerShell typed catch filters and catch automatic
+variables are implemented for script and eligible runtime failures; PowerShell
+does not use C#-style `catch when` clauses. The built-in command catalog is broader
 than the native command implementations, and modules, providers, remoting,
 jobs, workflows, classes, and asynchronous bounded pipeline backpressure remain
 outside this runtime sequence.
@@ -180,7 +190,9 @@ Hosts can attach a `CommandParameterDefault` and the same
 converted and included in the handler's argument/map view only after supplied
 values pass validation; defaults themselves do not select parameter sets or run
 validation. Malformed host validation metadata is rejected during registration.
-An invalid conversion writes a command error and does not invoke the handler;
+An invalid conversion raises a catchable statement-terminating binding error and
+does not invoke the handler; outside `try`, its error is written and the next
+statement runs. Per-record pipeline binding failures remain non-terminating;
 native executable arguments are never converted. Evaluation sessions
 carry a cancellation token; bytecode and interpreter loops observe it, native
 waits terminate the child process tree, and Ctrl+C cancels the active REPL
@@ -260,13 +272,13 @@ against `pwsh` on the same script. Both sides parse and never execute it:
 
 ```powershell
 dotnet publish src/Pwr.Cli -c Release -r win-x64 --self-contained false -o artifacts/publish/win-x64
-dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --pwr artifacts/publish/win-x64/pwr.exe --script <script.ps1>
+dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --pwr artifacts/publish/win-x64/pwr.exe --script <script.ps1> --warmup 3 --iterations 20 --require-faster
 ```
 
 For sustained parser profiling (excluding process startup and file I/O):
 
 ```powershell
-dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-parser --script <script.ps1>
+dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-parser --script <script.ps1> --warmup 100 --iterations 10000
 ```
 
 Add `--compare-pwsh` to measure PowerShell's in-process `Parser.ParseInput` with
@@ -284,7 +296,7 @@ Profile complete document analysis, including PowerShell semantic enrichment but
 excluding startup and file I/O:
 
 ```powershell
-dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-analysis --script <script.ps1> --max-allocated-bytes 1300000
+dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-analysis --script <script.ps1> --warmup 20 --iterations 1000
 ```
 
 `--max-allocated-bytes` is optional and makes the probe fail when average managed

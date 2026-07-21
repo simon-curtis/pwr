@@ -101,7 +101,10 @@ public sealed class BoundSwitchStatement(
     public BoundBlockStatement? DefaultBody { get; } = defaultBody;
 }
 
-public sealed record BoundCatchClause(IReadOnlyList<TypeSymbol> Types, BoundBlockStatement Body);
+public sealed record BoundCatchClause(
+    IReadOnlyList<TypeSymbol> Types,
+    SemanticSymbol CurrentError,
+    BoundBlockStatement Body);
 
 public sealed class BoundTryStatement(
     BoundBlockStatement body, IReadOnlyList<BoundCatchClause> catches,
