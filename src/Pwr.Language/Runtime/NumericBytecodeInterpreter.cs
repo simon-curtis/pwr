@@ -174,12 +174,12 @@ internal static class NumericBytecodeInterpreter
         NumericOperand operand,
         NumericValue[] globals,
         NumericValue[] temporaries) => operand.Kind switch
-    {
-        NumericOperandKind.Constant => new NumericValue(operand.Value, operand.ValueKind),
-        NumericOperandKind.Global => globals[operand.Index],
-        NumericOperandKind.Temporary => temporaries[operand.Index],
-        _ => throw new InvalidOperationException("Unknown numeric operand."),
-    };
+        {
+            NumericOperandKind.Constant => new NumericValue(operand.Value, operand.ValueKind),
+            NumericOperandKind.Global => globals[operand.Index],
+            NumericOperandKind.Temporary => temporaries[operand.Index],
+            _ => throw new InvalidOperationException("Unknown numeric operand."),
+        };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static NumericValue ApplyUnary(NumericValue value, BytecodeUnaryOperator operation) => operation switch
@@ -194,21 +194,21 @@ internal static class NumericBytecodeInterpreter
         NumericValue left,
         BytecodeBinaryOperator operation,
         NumericValue right) => operation switch
-    {
-        BytecodeBinaryOperator.Add => NumericValue.Integer(checked(left.Value + right.Value)),
-        BytecodeBinaryOperator.Subtract => NumericValue.Integer(checked(left.Value - right.Value)),
-        BytecodeBinaryOperator.Multiply => NumericValue.Integer(checked(left.Value * right.Value)),
-        BytecodeBinaryOperator.Divide => NumericValue.Integer(left.Value / right.Value),
-        BytecodeBinaryOperator.Equal => NumericValue.Boolean(left.Equals(right)),
-        BytecodeBinaryOperator.NotEqual => NumericValue.Boolean(!left.Equals(right)),
-        BytecodeBinaryOperator.And => NumericValue.Boolean(left.IsTrue && right.IsTrue),
-        BytecodeBinaryOperator.Or => NumericValue.Boolean(left.IsTrue || right.IsTrue),
-        BytecodeBinaryOperator.Less => NumericValue.Boolean(left.Value < right.Value),
-        BytecodeBinaryOperator.LessOrEqual => NumericValue.Boolean(left.Value <= right.Value),
-        BytecodeBinaryOperator.Greater => NumericValue.Boolean(left.Value > right.Value),
-        BytecodeBinaryOperator.GreaterOrEqual => NumericValue.Boolean(left.Value >= right.Value),
-        _ => throw new InvalidOperationException($"Unknown numeric binary operation {operation}."),
-    };
+        {
+            BytecodeBinaryOperator.Add => NumericValue.Integer(checked(left.Value + right.Value)),
+            BytecodeBinaryOperator.Subtract => NumericValue.Integer(checked(left.Value - right.Value)),
+            BytecodeBinaryOperator.Multiply => NumericValue.Integer(checked(left.Value * right.Value)),
+            BytecodeBinaryOperator.Divide => NumericValue.Integer(left.Value / right.Value),
+            BytecodeBinaryOperator.Equal => NumericValue.Boolean(left.Equals(right)),
+            BytecodeBinaryOperator.NotEqual => NumericValue.Boolean(!left.Equals(right)),
+            BytecodeBinaryOperator.And => NumericValue.Boolean(left.IsTrue && right.IsTrue),
+            BytecodeBinaryOperator.Or => NumericValue.Boolean(left.IsTrue || right.IsTrue),
+            BytecodeBinaryOperator.Less => NumericValue.Boolean(left.Value < right.Value),
+            BytecodeBinaryOperator.LessOrEqual => NumericValue.Boolean(left.Value <= right.Value),
+            BytecodeBinaryOperator.Greater => NumericValue.Boolean(left.Value > right.Value),
+            BytecodeBinaryOperator.GreaterOrEqual => NumericValue.Boolean(left.Value >= right.Value),
+            _ => throw new InvalidOperationException($"Unknown numeric binary operation {operation}."),
+        };
 
     private static void FlushGlobals(
         BytecodeProgram program,

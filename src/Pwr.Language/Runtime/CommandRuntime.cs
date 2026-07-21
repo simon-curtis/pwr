@@ -42,6 +42,10 @@ public sealed record CommandParameterSet(
     bool ValueFromPipeline = false,
     bool ValueFromPipelineByPropertyName = false);
 
+/// <summary>Represents a registered-command default, including an explicit null default.</summary>
+/// <param name="Value">The value converted to the parameter type when the caller omits the parameter.</param>
+public sealed record CommandParameterDefault(object? Value);
+
 /// <summary>Describes a parameter accepted by a registered command.</summary>
 /// <param name="Name">The parameter name, with or without a leading dollar sign.</param>
 /// <param name="Type">The semantic and runtime conversion type. Switch parameters bind presence to true.</param>
@@ -51,6 +55,8 @@ public sealed record CommandParameterSet(
 /// <param name="ParameterSets">Optional set-specific membership and mandatory metadata. An empty list means all sets.</param>
 /// <param name="ValueFromPipeline">Whether the whole pipeline record binds in every set.</param>
 /// <param name="ValueFromPipelineByPropertyName">Whether a matching record property binds in every set.</param>
+/// <param name="DefaultValue">An optional value used only when the caller omits the parameter.</param>
+/// <param name="Validations">Validations applied after conversion to caller- and pipeline-supplied values.</param>
 public sealed record CommandParameter(
     string Name,
     TypeSymbol Type,
@@ -59,7 +65,9 @@ public sealed record CommandParameter(
     IReadOnlyList<string>? Aliases = null,
     IReadOnlyList<CommandParameterSet>? ParameterSets = null,
     bool ValueFromPipeline = false,
-    bool ValueFromPipelineByPropertyName = false);
+    bool ValueFromPipelineByPropertyName = false,
+    CommandParameterDefault? DefaultValue = null,
+    IReadOnlyList<ParameterValidationMetadata>? Validations = null);
 
 internal sealed record RuntimeCommand(
     string Name,
@@ -93,7 +101,9 @@ internal sealed record RuntimeCommand(
                 parameterSet.ValueFromPipeline,
                 parameterSet.ValueFromPipelineByPropertyName)).ToArray(),
             parameter.ValueFromPipeline,
-            parameter.ValueFromPipelineByPropertyName)).ToArray();
+            parameter.ValueFromPipelineByPropertyName,
+            parameter.Validations ?? [],
+            parameter.DefaultValue)).ToArray();
 
     private RuntimeParameterBindingTable? _bindingTable;
 

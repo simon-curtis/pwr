@@ -103,6 +103,17 @@ win, and each record reruns parameter-set selection and mandatory checks. A bad
 record writes a binding error and is skipped without stopping later records.
 The metadata persists with functions called from later REPL submissions and
 works in both bytecode and interpreter fallback.
+Omitted optional function parameters evaluate their default expressions in
+declaration order after parameter-set selection, conversion, validation of all
+supplied values, and mandatory checks. Defaults can reference earlier
+parameters, are converted to the declared type, and—as in PowerShell—are not
+run for mandatory omissions or validated as caller input. The bytecode default
+prologue, tree-interpreter path, persisted functions, and tail-frame rebinding
+share this ordering. PWR executes `ValidateNotNull`,
+`ValidateNotNullOrEmpty`, `ValidateRange`, `ValidateSet`, `ValidatePattern`,
+`ValidateLength`, and `ValidateCount`; validation failures write one binding
+error and never enter the function body. Regular-expression validation uses a
+bounded match timeout.
 Constructs not covered
 by this initial opcode set, including
 `switch` and `try`, temporarily use the tree interpreter. The REPL
@@ -137,6 +148,11 @@ invariant scalar conversion, PowerShell-style Boolean truthiness,
 case-insensitive enums, scalar-to-array wrapping and per-element array
 conversion, nullable nulls and null-to-value-type defaults, and public
 single-string constructors.
+Hosts can attach a `CommandParameterDefault` and the same
+`ParameterValidationMetadata` rules to `CommandParameter`. Static defaults are
+converted and included in the handler's argument/map view only after supplied
+values pass validation; defaults themselves do not select parameter sets or run
+validation. Malformed host validation metadata is rejected during registration.
 An invalid conversion writes a command error and does not invoke the handler;
 native executable arguments are never converted. Evaluation sessions
 carry a cancellation token; bytecode and interpreter loops observe it, native

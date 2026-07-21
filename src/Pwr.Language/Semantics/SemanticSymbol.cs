@@ -30,7 +30,8 @@ public sealed class SemanticSymbol(
     IReadOnlyList<ParameterSetMetadata>? parameterSets = null,
     string? defaultParameterSetName = null,
     bool valueFromPipeline = false,
-    bool valueFromPipelineByPropertyName = false)
+    bool valueFromPipelineByPropertyName = false,
+    IReadOnlyList<ParameterValidationMetadata>? validations = null)
 {
     public string Name { get; } = name;
 
@@ -67,7 +68,28 @@ public sealed class SemanticSymbol(
     public bool ValueFromPipeline { get; } = valueFromPipeline;
 
     public bool ValueFromPipelineByPropertyName { get; } = valueFromPipelineByPropertyName;
+
+    public IReadOnlyList<ParameterValidationMetadata> Validations { get; } = validations ?? [];
 }
+
+/// <summary>The declarative parameter validations supported by the PWR runtime.</summary>
+public enum ParameterValidationKind
+{
+    NotNull,
+    NotNullOrEmpty,
+    Range,
+    Set,
+    Pattern,
+    Length,
+    Count,
+}
+
+/// <summary>Describes one validation applied to a caller-supplied parameter value.</summary>
+/// <param name="Kind">The validation operation.</param>
+/// <param name="Arguments">Constant operands declared by the validation attribute.</param>
+public sealed record ParameterValidationMetadata(
+    ParameterValidationKind Kind,
+    IReadOnlyList<object?> Arguments);
 
 /// <summary>Describes one parameter's membership and mandatory state in a named parameter set.</summary>
 /// <param name="Name">The case-insensitive set name.</param>

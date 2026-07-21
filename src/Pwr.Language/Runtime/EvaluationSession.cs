@@ -84,7 +84,15 @@ public sealed class EvaluationSession : ISemanticResolver
                     $"Parameter '{parameterName}' declares the same parameter set more than once.",
                     nameof(parameters));
             }
-            return parameter with { Name = parameterName, Aliases = aliases, ParameterSets = parameterSets };
+            ParameterValidator.ValidateDefinitions(
+                parameter.Validations ?? [], parameterName, nameof(parameters));
+            return parameter with
+            {
+                Name = parameterName,
+                Aliases = aliases,
+                ParameterSets = parameterSets,
+                Validations = parameter.Validations ?? [],
+            };
         }).ToArray();
         if (normalizedParameters.Select(parameter => parameter.Name)
             .Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalizedParameters.Length)

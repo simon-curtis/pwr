@@ -13,7 +13,9 @@ internal sealed record RuntimeParameterMetadata(
     IReadOnlyList<string> Aliases,
     IReadOnlyList<ParameterSetMetadata> ParameterSets,
     bool ValueFromPipeline,
-    bool ValueFromPipelineByPropertyName)
+    bool ValueFromPipelineByPropertyName,
+    IReadOnlyList<ParameterValidationMetadata> Validations,
+    CommandParameterDefault? DefaultValue = null)
 {
     public bool AcceptsPipelineInput =>
         ValueFromPipeline || ValueFromPipelineByPropertyName || ParameterSets.Any(parameterSet =>
@@ -213,6 +215,23 @@ internal static class PipelineParameterBinder
 
         for (var parameterIndex = 0; parameterIndex < parameters.Count; parameterIndex++)
         {
+            if (!supplied[parameterIndex]) continue;
+            if (!ParameterValidator.TryValidate(
+                ownerKind,
+                ownerName,
+                parameters[parameterIndex].Name,
+                values[parameterIndex],
+                parameters[parameterIndex].Validations,
+                out error))
+            {
+                arguments = [];
+                parameterNames = [];
+                return false;
+            }
+        }
+
+        for (var parameterIndex = 0; parameterIndex < parameters.Count; parameterIndex++)
+        {
             if (!ParameterSetResolver.IsMandatory(
                 parameterIndex,
                 selectedParameterSetName,
@@ -227,6 +246,29 @@ internal static class PipelineParameterBinder
             error = $"Missing mandatory parameter '{parameters[parameterIndex].Name}' " +
                 $"for {ownerKind} '{ownerName}'.";
             return false;
+        }
+
+        for (var parameterIndex = 0; parameterIndex < parameters.Count; parameterIndex++)
+        {
+            if (supplied[parameterIndex] || parameters[parameterIndex].DefaultValue is not { } defaultValue)
+            {
+                continue;
+            }
+            if (!PowerShellValueConverter.TryConvert(
+                defaultValue.Value, parameters[parameterIndex].Type, out var converted))
+            {
+                arguments = [];
+                parameterNames = [];
+                error = PowerShellValueConverter.CreateBindingError(
+                    ownerKind,
+                    ownerName,
+                    parameters[parameterIndex].Name,
+                    defaultValue.Value,
+                    parameters[parameterIndex].Type);
+                return false;
+            }
+            values[parameterIndex] = converted;
+            supplied[parameterIndex] = true;
         }
 
         for (var parameterIndex = 0; parameterIndex < parameters.Count; parameterIndex++)

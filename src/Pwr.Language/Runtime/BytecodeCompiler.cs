@@ -44,11 +44,6 @@ internal sealed class BytecodeCompiler
                 .ToHashSet<SemanticSymbol>(ReferenceEqualityComparer.Instance);
             foreach (var declaration in declarations)
             {
-                if (declaration.ParameterMetadata.Any(parameter => parameter.DefaultValue is not null))
-                {
-                    throw Unsupported(declaration, "function parameter default values");
-                }
-
                 var functionCompiler = new BytecodeCompiler(
                     globalSlots,
                     globals,
@@ -59,7 +54,25 @@ internal sealed class BytecodeCompiler
                 {
                     functionCompiler._locals.Add(declaration.Parameters[index], index);
                 }
+                var suppliedSlots = Enumerable.Repeat(-1, declaration.Parameters.Count).ToArray();
                 functionCompiler._localCount = declaration.Parameters.Count;
+                for (var index = 0; index < declaration.Parameters.Count; index++)
+                {
+                    var metadata = declaration.ParameterMetadata[index];
+                    if (metadata.DefaultValue is not null)
+                    {
+                        suppliedSlots[index] = functionCompiler._localCount++;
+                        functionCompiler.Emit(OpCode.LoadLocal, suppliedSlots[index]);
+                        var useDefault = functionCompiler.Emit(OpCode.JumpIfFalse);
+                        var skipDefault = functionCompiler.Emit(OpCode.Jump);
+                        functionCompiler.Patch(useDefault, functionCompiler._instructions.Count);
+                        functionCompiler.CompileExpression(metadata.DefaultValue);
+                        functionCompiler.Emit(OpCode.ConvertParameter, data: new ParameterConversionSite(
+                            declaration.Parameters[index].Name, declaration.Parameters[index].Type));
+                        functionCompiler.Emit(OpCode.StoreLocal, index);
+                        functionCompiler.Patch(skipDefault, functionCompiler._instructions.Count);
+                    }
+                }
                 functionCompiler.CompileStatement(declaration.Body);
                 functionCompiler.Emit(OpCode.PushConstant, data: null);
                 functionCompiler.Emit(OpCode.Return);
@@ -76,7 +89,9 @@ internal sealed class BytecodeCompiler
                     declaration.Function.DefaultParameterSetName,
                     declaration.Parameters.Select(parameter => parameter.ValueFromPipeline).ToArray(),
                     declaration.Parameters.Select(parameter =>
-                        parameter.ValueFromPipelineByPropertyName).ToArray()));
+                        parameter.ValueFromPipelineByPropertyName).ToArray(),
+                    declaration.Parameters.Select(parameter => parameter.Validations).ToArray(),
+                    suppliedSlots));
             }
 
             var mainCompiler = new BytecodeCompiler(globalSlots, globals);

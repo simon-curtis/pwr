@@ -1731,6 +1731,365 @@ public sealed class CompilationTests
 
         await Assert.That(result.Diagnostics).IsEmpty();
         await Assert.That(result.Value).IsEqualTo(42L);
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+    }
+
+    [Test]
+    public async Task Evaluate_BytecodeDefaultCanReferenceEarlierParameter()
+    {
+        const string source = """
+            function Get-Value([int]$Base = 41, [int]$Value = $Base + 1) { return $Value }
+            Get-Value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterFallbackAppliesAndConvertsDefault()
+    {
+        const string source = """
+            function Get-Value([int]$Base, [int]$Value = $Base + 1) {
+                try { return $Value } finally { $finished = $true }
+            }
+            Get-Value 41
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_MandatoryParameterDoesNotUseDeclaredDefault()
+    {
+        const string source = """
+            function Get-Value {
+                param([Parameter(Mandatory = $true)][int]$Value = 42)
+                return $Value
+            }
+            Get-Value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.Diagnostics.Any(error => error.Message.Contains(
+            "Missing mandatory parameter '$Value'", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_ValidationRunsAfterConversionButNotForDefault()
+    {
+        const string source = """
+            function Convert-Value([ValidateSet(1, 2)][int]$Value = 9) { return $Value }
+            Convert-Value -Value '01'
+            Convert-Value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)1L, 9L]);
+    }
+
+    [Test]
+    public async Task Evaluate_SupportedValidationAttributesRejectSuppliedValues()
+    {
+        const string source = """
+            function Test-Value {
+                param(
+                    [ValidateNotNull()][object]$NotNull,
+                    [ValidateNotNullOrEmpty()][string]$NotEmpty,
+                    [ValidateRange(1, 5)][int]$Range,
+                    [ValidateSet('fast', 'slow')][string]$Set,
+                    [ValidatePattern('^[a-z]+$')][string]$Pattern,
+                    [ValidateLength(2, 4)][string]$Length,
+                    [ValidateCount(2, 3)][object[]]$Count)
+                return 'invoked'
+            }
+            Test-Value $null ok 6 fast abc abc @(1, 2)
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.ErrorOutput.Count).IsEqualTo(1);
+        await Assert.That(result.ErrorOutput[0]).Contains("ValidateNotNull");
+    }
+
+    [Test]
+    public async Task Evaluate_EachSupportedValidationAttributeRunsAtBinding()
+    {
+        var cases = new[]
+        {
+            ("[ValidateNotNull()][object]$Value", "$null", "ValidateNotNull"),
+            ("[ValidateNotNullOrEmpty()][string]$Value", "''", "ValidateNotNullOrEmpty"),
+            ("[ValidateRange(1, 5)][int]$Value", "9", "ValidateRange"),
+            ("[ValidateSet('fast', 'slow')][string]$Value", "wrong", "ValidateSet"),
+            ("[ValidatePattern('^[a-z]+$')][string]$Value", "'123'", "ValidatePattern"),
+            ("[ValidateLength(2, 4)][string]$Value", "'x'", "ValidateLength"),
+            ("[ValidateCount(2, 3)][object[]]$Value", "@(1)", "ValidateCount"),
+            ("[ValidateNotNull()][object[]]$Value", "@(1, $null)", "ValidateNotNull"),
+            ("[ValidateNotNullOrEmpty()][object[]]$Value", "@(1, '')", "ValidateNotNullOrEmpty"),
+        };
+
+        foreach (var (declaration, argument, validation) in cases)
+        {
+            var result = Compilation.CreateScript(
+                $"function Test-Value({declaration}) {{ return 'invoked' }}; Test-Value {argument}")
+                .Evaluate();
+
+            await Assert.That(result.Diagnostics).IsEmpty();
+            await Assert.That(result.Value).IsNull();
+            await Assert.That(result.ErrorOutput.Single()).Contains(validation);
+        }
+    }
+
+    [Test]
+    public async Task Evaluate_AllSupportedValidationAttributesAcceptValidValues()
+    {
+        const string source = """
+            function Test-Value {
+                param(
+                    [ValidateNotNull()][object]$NotNull,
+                    [ValidateNotNullOrEmpty()][string]$NotEmpty,
+                    [ValidateRange(1, 5)][int]$Range,
+                    [ValidateSet('fast', 'slow')][string]$Set,
+                    [ValidatePattern('^[a-z]+$')][string]$Pattern,
+                    [ValidateLength(2, 4)][string]$Length,
+                    [ValidateCount(2, 3)][object[]]$Count)
+                return 'invoked'
+            }
+            Test-Value -NotNull ok -NotEmpty ok -Range 5 -Set FAST -Pattern abc -Length ab -Count @(1, 2)
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.ErrorOutput).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("invoked");
+    }
+
+    [Test]
+    public async Task Evaluate_PipelineValidationSkipsInvalidRecordsAndContinues()
+    {
+        const string source = """
+            function Test-Value {
+                param([Parameter(ValueFromPipeline = $true)][ValidateRange(1, 5)][int]$Value)
+                return $Value
+            }
+            @(1, 9, 2) | Test-Value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)1L, 2L]);
+        await Assert.That(result.ErrorOutput.Single()).Contains("ValidateRange");
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredPipelineCommandValidatesEachRecord()
+    {
+        var invocations = 0;
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Test-Value",
+            context =>
+            {
+                invocations++;
+                return CommandResult.FromOutput(context.BoundParameters["$Value"]);
+            },
+            TypeSymbol.Int,
+            parameters:
+            [
+                new CommandParameter(
+                    "Value",
+                    TypeSymbol.Int,
+                    ValueFromPipeline: true,
+                    Validations:
+                    [new ParameterValidationMetadata(ParameterValidationKind.Range, [1L, 5L])]),
+            ]);
+
+        var result = Compilation.CreateScript("@(1, 9, 2) | Test-Value").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)1L, 2L]);
+        await Assert.That(result.ErrorOutput.Single()).Contains("ValidateRange");
+        await Assert.That(invocations).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Evaluate_ValidationFailurePreventsAnyDefaultExpressionFromRunning()
+    {
+        var defaultEvaluated = false;
+        var session = new EvaluationSession();
+        session.RegisterCommand("Get-Default", _ =>
+        {
+            defaultEvaluated = true;
+            return CommandResult.FromOutput(1L);
+        }, TypeSymbol.Int);
+        const string source = """
+            function Test-Value(
+                [int]$Defaulted = (Get-Default),
+                [ValidateRange(1, 2)][int]$Supplied) { return 'invoked' }
+            Test-Value -Supplied 9
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.ErrorOutput.Single()).Contains("ValidateRange");
+        await Assert.That(defaultEvaluated).IsFalse();
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterValidationFailurePreventsDefaultEvaluation()
+    {
+        var defaultEvaluated = false;
+        var session = new EvaluationSession();
+        session.RegisterCommand("Get-Default", _ =>
+        {
+            defaultEvaluated = true;
+            return CommandResult.FromOutput(1L);
+        }, TypeSymbol.Int);
+        const string source = """
+            function Test-Value(
+                [int]$Defaulted = (Get-Default),
+                [ValidateRange(1, 2)][int]$Supplied) {
+                try { return 'invoked' } finally { $finished = $true }
+            }
+            Test-Value -Supplied 9
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.ErrorOutput.Single()).Contains("ValidateRange");
+        await Assert.That(defaultEvaluated).IsFalse();
+    }
+
+    [Test]
+    public async Task Evaluate_TailCallReappliesDefaultsAndValidatesSuppliedArguments()
+    {
+        const string source = """
+            function Invoke-Loop(
+                [int]$Remaining,
+                [int]$Total,
+                [ValidateRange(1, 2)][int]$Step = 1) {
+                if ($Remaining -le 0) { return $Total }
+                return Invoke-Loop -Remaining ($Remaining - 1) -Total ($Total + $Step)
+            }
+            Invoke-Loop 10000 0
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(10000L);
+    }
+
+    [Test]
+    public async Task Evaluate_TailCallValidationFailureDoesNotEnterTargetBody()
+    {
+        const string source = """
+            function Invoke-Loop(
+                [int]$Remaining,
+                [ValidateRange(1, 2)][int]$Step) {
+                if ($Remaining -le 0) { return 'entered' }
+                return Invoke-Loop -Remaining 0 -Step 9
+            }
+            Invoke-Loop -Remaining 1 -Step 1
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.ErrorOutput.Single()).Contains("ValidateRange");
+    }
+
+    [Test]
+    public async Task Evaluate_PersistedFunctionRetainsDefaultAndValidationMetadata()
+    {
+        var session = new EvaluationSession();
+        var declaration = Compilation.CreateScript(
+            "function Get-Value([ValidateRange(1, 5)][int]$Value = 4) { return $Value }")
+            .Evaluate(session);
+
+        var defaulted = Compilation.CreateScript("Get-Value").Evaluate(session);
+        var invalid = Compilation.CreateScript("Get-Value 9").Evaluate(session);
+
+        await Assert.That(declaration.Diagnostics).IsEmpty();
+        await Assert.That(defaulted.Value).IsEqualTo(4L);
+        await Assert.That(invalid.Value).IsNull();
+        await Assert.That(invalid.ErrorOutput.Single()).Contains("ValidateRange");
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandAppliesDefaultAndValidationInBindingOrder()
+    {
+        var invocations = 0;
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Get-Value",
+            context =>
+            {
+                invocations++;
+                return CommandResult.FromOutput(context.BoundParameters["$Value"]);
+            },
+            TypeSymbol.Int,
+            parameters:
+            [
+                new CommandParameter(
+                    "Value",
+                    TypeSymbol.Int,
+                    Position: 0,
+                    DefaultValue: new CommandParameterDefault(9),
+                    Validations:
+                    [new ParameterValidationMetadata(ParameterValidationKind.Range, [1L, 5L])]),
+            ]);
+
+        var result = Compilation.CreateScript("Get-Value; Get-Value '03'; Get-Value 8").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Output).IsEquivalentTo([(object?)9L, 3L]);
+        await Assert.That(result.ErrorOutput.Single()).Contains("ValidateRange");
+        await Assert.That(invocations).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task RegisterCommand_RejectsMalformedValidationMetadata()
+    {
+        var session = new EvaluationSession();
+
+        var exception = Assert.Throws<ArgumentException>(() => session.RegisterCommand(
+            "Test-Value",
+            _ => CommandResult.FromOutput(),
+            parameters:
+            [
+                new CommandParameter(
+                    "Value",
+                    TypeSymbol.String,
+                    Validations:
+                    [new ParameterValidationMetadata(ParameterValidationKind.Pattern, ["["])]),
+            ]));
+
+        await Assert.That(exception.ParamName).IsEqualTo("parameters");
     }
 
     [Test]

@@ -22,7 +22,8 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                         parameter.Aliases,
                         parameter.ParameterSets,
                         parameter.ValueFromPipeline,
-                        parameter.ValueFromPipelineByPropertyName))
+                        parameter.ValueFromPipelineByPropertyName,
+                        parameter.Validations))
                     .ToArray(),
                 function.Function.DefaultParameterSetName),
             StringComparer.OrdinalIgnoreCase);
@@ -490,32 +491,63 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
 
         try
         {
+            var convertedArguments = new object?[function.Parameters.Count];
             for (var index = 0; index < function.Parameters.Count; index++)
             {
                 var parameter = function.Parameters[index];
-                var hasArgument = parameterValues.TryGetValue(parameter.Name, out var namedValue) ||
-                    usePositionalArguments && index < arguments.Length;
+                if (!supplied[index]) continue;
+                _ = parameterValues.TryGetValue(parameter.Name, out var namedValue);
                 var argumentValue = parameterValues.ContainsKey(parameter.Name)
                     ? namedValue
-                    : usePositionalArguments && index < arguments.Length
-                        ? arguments[index]
-                        : null;
-                if (!hasArgument && ParameterSetResolver.IsMandatory(
+                    : arguments[index];
+                if (!PowerShellValueConverter.TryConvert(argumentValue, parameter.Type, out var converted))
+                {
+                    session.ReportError(PowerShellValueConverter.CreateBindingError(
+                        "function", function.Function.Name, parameter.Name, argumentValue, parameter.Type));
+                    return null;
+                }
+                if (!ParameterValidator.TryValidate(
+                    "function",
+                    function.Function.Name,
+                    parameter.Name,
+                    converted,
+                    parameter.Validations,
+                    out var validationError))
+                {
+                    session.ReportError(validationError!);
+                    return null;
+                }
+                convertedArguments[index] = converted;
+            }
+            for (var index = 0; index < function.Parameters.Count; index++)
+            {
+                var parameter = function.Parameters[index];
+                if (!supplied[index] && ParameterSetResolver.IsMandatory(
                     index, selectedSetName, parameterSets, mandatoryParameters))
                 {
                     session.ReportError(
                         $"Missing mandatory parameter '{parameter.Name}' for function '{function.Function.Name}'.");
                     return null;
                 }
-                if (!hasArgument && index < function.ParameterMetadata.Count &&
-                    function.ParameterMetadata[index].DefaultValue is { } defaultValue)
+                _ = PowerShellValueConverter.TryConvert(null, parameter.Type, out var omittedValue);
+                session.Variables[parameter.Name] = new(
+                    parameter.Type,
+                    parameter.Type != Semantics.TypeSymbol.Any,
+                    supplied[index] ? convertedArguments[index] : omittedValue);
+            }
+            for (var index = 0; index < function.Parameters.Count; index++)
+            {
+                if (supplied[index] || index >= function.ParameterMetadata.Count ||
+                    function.ParameterMetadata[index].DefaultValue is not { } defaultValue)
                 {
-                    argumentValue = EvaluateExpression(defaultValue);
+                    continue;
                 }
-                if (!PowerShellValueConverter.TryConvert(argumentValue, parameter.Type, out var converted))
+                var parameter = function.Parameters[index];
+                var value = EvaluateExpression(defaultValue);
+                if (!PowerShellValueConverter.TryConvert(value, parameter.Type, out var converted))
                 {
                     session.ReportError(PowerShellValueConverter.CreateBindingError(
-                        "function", function.Function.Name, parameter.Name, argumentValue, parameter.Type));
+                        "function", function.Function.Name, parameter.Name, value, parameter.Type));
                     return null;
                 }
                 session.Variables[parameter.Name] = new(

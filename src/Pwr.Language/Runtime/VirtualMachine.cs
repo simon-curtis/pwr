@@ -112,6 +112,17 @@ internal sealed class VirtualMachine
                 case OpCode.Convert:
                     stack.Push(VmValue.FromObject(ConvertValue(stack.Pop().ToObject(), (Type)instruction.Data!)));
                     break;
+                case OpCode.ConvertParameter:
+                    var conversionSite = (ParameterConversionSite)instruction.Data!;
+                    var unconverted = stack.Pop().ToObject();
+                    if (!PowerShellValueConverter.TryConvert(unconverted, conversionSite.Type, out var converted))
+                    {
+                        _session.ReportError(PowerShellValueConverter.CreateBindingError(
+                            "function", function.Name, conversionSite.Name, unconverted, conversionSite.Type));
+                        return VmValue.Null;
+                    }
+                    stack.Push(VmValue.FromObject(converted));
+                    break;
                 case OpCode.BuildArray:
                     stack.Push(VmValue.FromObject(PopArguments(ref stack, instruction.Operand)));
                     break;
@@ -402,6 +413,25 @@ internal sealed class VirtualMachine
                 supplied[slot] = true;
             }
         }
+        for (var slot = 0; slot < function.ParameterNames.Count; slot++)
+        {
+            if (function.ParameterSuppliedSlots[slot] >= 0)
+            {
+                locals[function.ParameterSuppliedSlots[slot]] = VmValue.FromBoolean(supplied[slot]);
+            }
+            if (supplied[slot] && function.ParameterValidations[slot].Count != 0 &&
+                !ParameterValidator.TryValidate(
+                "function",
+                function.Name,
+                function.ParameterNames[slot],
+                locals[slot].ToObject(),
+                function.ParameterValidations[slot],
+                out var validationError))
+            {
+                _session.ReportError(validationError!);
+                return false;
+            }
+        }
         string? selectedSetName = null;
         if (function.ParameterSetNames.Count != 0)
         {
@@ -432,6 +462,14 @@ internal sealed class VirtualMachine
             _session.ReportError(
                 $"Missing mandatory parameter '{function.ParameterNames[slot]}' for function '{function.Name}'.");
             return false;
+        }
+        for (var slot = 0; slot < function.ParameterNames.Count; slot++)
+        {
+            if (!supplied[slot] && PowerShellValueConverter.TryConvert(
+                null, function.ParameterTypes[slot], out var omittedValue))
+            {
+                locals[slot] = VmValue.FromObject(omittedValue);
+            }
         }
         return true;
     }
@@ -719,6 +757,25 @@ internal sealed class VirtualMachine
                     supplied[slot] = true;
                 }
             }
+            for (var slot = 0; slot < function.ParameterNames.Count; slot++)
+            {
+                if (function.ParameterSuppliedSlots[slot] >= 0)
+                {
+                    locals[function.ParameterSuppliedSlots[slot]] = VmValue.FromBoolean(supplied[slot]);
+                }
+                if (supplied[slot] && function.ParameterValidations[slot].Count != 0 &&
+                    !ParameterValidator.TryValidate(
+                    "function",
+                    function.Name,
+                    function.ParameterNames[slot],
+                    locals[slot].ToObject(),
+                    function.ParameterValidations[slot],
+                    out error))
+                {
+                    _count = firstArgument;
+                    return false;
+                }
+            }
             _count = firstArgument;
             string? selectedSetName = null;
             if (function.ParameterSetNames.Count != 0)
@@ -750,6 +807,14 @@ internal sealed class VirtualMachine
                 error = $"Missing mandatory parameter '{function.ParameterNames[slot]}' " +
                     $"for function '{function.Name}'.";
                 return false;
+            }
+            for (var slot = 0; slot < function.ParameterNames.Count; slot++)
+            {
+                if (!supplied[slot] && PowerShellValueConverter.TryConvert(
+                    null, function.ParameterTypes[slot], out var omittedValue))
+                {
+                    locals[slot] = VmValue.FromObject(omittedValue);
+                }
             }
             error = null;
             return true;

@@ -1,7 +1,8 @@
 ---
 title: Apply default values and validation attributes
 label: wayfinder:task
-status: open
+status: closed
+assignee: codex
 blocked_by:
   - Resolve PowerShell parameter sets
 ---

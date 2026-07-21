@@ -34,6 +34,7 @@ internal enum OpCode : byte
     Unary,
     Binary,
     Convert,
+    ConvertParameter,
     BuildArray,
     BuildHashtable,
     GetIndex,
@@ -85,6 +86,8 @@ internal sealed record CallSite(string Name, int ArgumentCount, IReadOnlyList<st
 
 internal sealed record MemberCallSite(string Name, int ArgumentCount, bool IsStatic);
 
+internal sealed record ParameterConversionSite(string Name, TypeSymbol Type);
+
 internal sealed class BytecodeFunction(
     string name,
     Instruction[] instructions,
@@ -97,7 +100,9 @@ internal sealed class BytecodeFunction(
     IReadOnlyList<IReadOnlyList<ParameterSetMetadata>>? parameterSets = null,
     string? defaultParameterSetName = null,
     IReadOnlyList<bool>? valueFromPipelineParameters = null,
-    IReadOnlyList<bool>? valueFromPipelineByPropertyNameParameters = null)
+    IReadOnlyList<bool>? valueFromPipelineByPropertyNameParameters = null,
+    IReadOnlyList<IReadOnlyList<ParameterValidationMetadata>>? parameterValidations = null,
+    IReadOnlyList<int>? parameterSuppliedSlots = null)
 {
     public string Name { get; } = name;
     public Instruction[] Instructions { get; } = instructions;
@@ -117,6 +122,11 @@ internal sealed class BytecodeFunction(
         Enumerable.Repeat(false, parameterNames.Count).ToArray();
     public IReadOnlyList<bool> ValueFromPipelineByPropertyNameParameters { get; } =
         valueFromPipelineByPropertyNameParameters ?? Enumerable.Repeat(false, parameterNames.Count).ToArray();
+    public IReadOnlyList<IReadOnlyList<ParameterValidationMetadata>> ParameterValidations { get; } =
+        parameterValidations ?? Enumerable.Repeat<IReadOnlyList<ParameterValidationMetadata>>(
+            [], parameterNames.Count).ToArray();
+    public IReadOnlyList<int> ParameterSuppliedSlots { get; } = parameterSuppliedSlots ??
+        Enumerable.Repeat(-1, parameterNames.Count).ToArray();
     public IReadOnlyList<RuntimeParameterMetadata> RuntimeParameters { get; } = parameterNames.Select((name, index) =>
         new RuntimeParameterMetadata(
             name,
@@ -126,7 +136,8 @@ internal sealed class BytecodeFunction(
             parameterAliases?[index] ?? [],
             parameterSets?[index] ?? [],
             valueFromPipelineParameters?[index] ?? false,
-            valueFromPipelineByPropertyNameParameters?[index] ?? false)).ToArray();
+            valueFromPipelineByPropertyNameParameters?[index] ?? false,
+            parameterValidations?[index] ?? [])).ToArray();
     private RuntimeParameterBindingTable? _bindingTable;
     public RuntimeParameterBindingTable BindingTable =>
         _bindingTable ??= new RuntimeParameterBindingTable(RuntimeParameters, DefaultParameterSetName);

@@ -81,6 +81,13 @@ nullable/default values, and public single-string constructors. Conversion
 failure becomes command error output and prevents handler invocation.
 Parameters whose position is `-1` are named-only. Native commands deliberately
 retain their unmodified raw argument vector.
+`CommandParameterDefault` represents an omitted-value default without losing
+the distinction between no default and an explicit null default. Registered
+commands may also attach `ParameterValidationMetadata`; registration rejects
+invalid arity, bounds, and regular expressions before a handler becomes
+visible. Supplied values are converted and validated before mandatory checks,
+then omitted static defaults are converted. Defaults do not participate in set
+selection or validation.
 Pipeline-enabled parameters bind one upstream record at a time in PowerShell's
 exact-value, exact-property, converted-value, and converted-property phases.
 Property lookup includes case-insensitive canonical names and aliases over
@@ -191,6 +198,27 @@ handler executes. Failed records write error output and do not block later
 records; empty input performs no per-record invocation. Bytecode functions,
 tree-interpreted fallback functions, persisted session functions, and registered
 commands use the same runtime binder.
+
+Optional user-function defaults execute only after every caller- or
+pipeline-supplied argument has converted and passed validation and after
+mandatory presence is established. The runtime initializes omitted typed
+parameters to their PowerShell null-conversion value, evaluates defaults in
+declaration order so later defaults can read earlier parameters, and converts
+each result to its declared type. Mandatory parameters never fall back to a
+declared default, and default-produced values are not validation inputs. A
+compact bytecode prologue records supplied state only for parameters that have
+defaults; tail-call frame rebinding refreshes those flags without allocating a
+new frame. Interpreter fallback and persisted-session calls use the same order.
+
+The initial declarative validation set is `ValidateNotNull`,
+`ValidateNotNullOrEmpty`, `ValidateRange`, `ValidateSet`, `ValidatePattern`,
+`ValidateLength`, and `ValidateCount`. Attribute operands must be constants;
+length/count bounds must be ordered non-negative integers and patterns must be
+valid regular expressions. Conversion precedes validation, `ValidateSet` and
+patterns compare case-insensitively, collection element validation is applied
+where appropriate, and regex matching has a finite timeout. A failure produces
+one binding error and prevents body or handler execution; per-record pipeline
+binding skips only the rejected record.
 
 Function output inference includes explicit `return` expressions and ordinary
 expression statements because PowerShell writes both to the success stream.

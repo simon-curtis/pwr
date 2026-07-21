@@ -32,6 +32,7 @@ security, documentation, and performance gates.
 - [Enforce mandatory parameters and parameter aliases](tickets/02-mandatory-aliases.md) — Canonical and alias binding plus mandatory enforcement now agree across semantic analysis, bytecode, fallback interpretation, tail calls, persisted functions, and host commands.
 - [Resolve PowerShell parameter sets](tickets/03-parameter-sets.md) — Default precedence, membership intersection, set-specific mandatory checks, and ambiguity/no-match behavior now agree across functions, REPL persistence, tail rebinding, fallback, and host commands.
 - [Bind command parameters from pipeline input](tickets/04-pipeline-binding.md) — Four-phase by-value/property binding now runs lazily per record with conversion, aliases, parameter sets, cancellation, and separate errors across functions and host commands.
+- [Apply default values and validation attributes](tickets/05-defaults-validation.md) — Ordered defaults and seven declarative validations now share conversion-first binding across bytecode, fallback, tail calls, persisted functions, pipelines, and host commands.
 
 ## Not yet specified
 

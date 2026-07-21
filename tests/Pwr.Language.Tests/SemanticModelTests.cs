@@ -8,6 +8,38 @@ namespace Pwr.Language.Tests;
 public sealed class SemanticModelTests
 {
     [Test]
+    public async Task ParameterValidationAttributesProduceSemanticMetadata()
+    {
+        using var compilation = Compilation.CreateScript(
+            "param([ValidateRange(1, 5)][ValidateSet(1, 3, 5)][int]$Count)");
+
+        var model = compilation.GetSemanticModel();
+        var parameter = model.Occurrences.Single(occurrence =>
+            occurrence.Symbol.Kind == SemanticSymbolKind.Parameter).Symbol;
+
+        await Assert.That(compilation.GetDiagnostics(model)).IsEmpty();
+        await Assert.That(parameter.Validations.Select(validation => validation.Kind))
+            .IsEquivalentTo([ParameterValidationKind.Range, ParameterValidationKind.Set]);
+    }
+
+    [Test]
+    public async Task MalformedParameterValidationAttributesReportExactDiagnostics()
+    {
+        using var compilation = Compilation.CreateScript(
+            "param([ValidateCount(4, 2)][ValidateRange(9, 1)][ValidatePattern('[')][string]$Value)");
+
+        var diagnostics = compilation.GetDiagnostics();
+
+        await Assert.That(diagnostics.Any(diagnostic => diagnostic.Message ==
+            "ValidateCount bounds must be non-negative integers with minimum not greater than maximum."))
+            .IsTrue();
+        await Assert.That(diagnostics.Any(diagnostic => diagnostic.Message ==
+            "ValidatePattern requires a valid regular expression.")).IsTrue();
+        await Assert.That(diagnostics.Any(diagnostic => diagnostic.Message ==
+            "ValidateRange bounds must have minimum not greater than maximum.")).IsTrue();
+    }
+
+    [Test]
     public async Task ParameterDefaultValue_ReportsStaticTypeMismatch()
     {
         using var compilation = Compilation.CreateScript("param([int]$Count = 'many')");

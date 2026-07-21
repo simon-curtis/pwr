@@ -548,7 +548,154 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             isMandatory: parameterAttributes.IsMandatory,
             parameterSets: parameterAttributes.ParameterSets,
             valueFromPipeline: parameterAttributes.ValueFromPipeline,
-            valueFromPipelineByPropertyName: parameterAttributes.ValueFromPipelineByPropertyName);
+            valueFromPipelineByPropertyName: parameterAttributes.ValueFromPipelineByPropertyName,
+            validations: GetParameterValidations(parameter));
+    }
+
+    private ParameterValidationMetadata[] GetParameterValidations(ParameterSyntax parameter)
+    {
+        var validations = new List<ParameterValidationMetadata>();
+        foreach (var attribute in parameter.Attributes)
+        {
+            var name = attribute.Name.Text;
+            ParameterValidationKind? kind = name.EndsWith("Attribute", StringComparison.OrdinalIgnoreCase)
+                ? ParseValidationKind(name[..^"Attribute".Length])
+                : ParseValidationKind(name);
+            if (kind is null) continue;
+
+            var arguments = new List<object?>();
+            var constantsValid = true;
+            foreach (var argument in attribute.Arguments)
+            {
+                if (TryGetValidationConstant(argument, out var value))
+                {
+                    arguments.Add(value);
+                }
+                else
+                {
+                    _diagnostics.Report(argument.Span,
+                        $"{name} arguments must be constant literal values.");
+                    constantsValid = false;
+                }
+            }
+            if (!constantsValid) continue;
+
+            var expected = kind switch
+            {
+                ParameterValidationKind.NotNull or ParameterValidationKind.NotNullOrEmpty => (0, 0),
+                ParameterValidationKind.Range or ParameterValidationKind.Length or
+                    ParameterValidationKind.Count => (2, 2),
+                ParameterValidationKind.Pattern => (1, 1),
+                ParameterValidationKind.Set => (1, int.MaxValue),
+                _ => (0, 0),
+            };
+            if (arguments.Count < expected.Item1 || arguments.Count > expected.Item2)
+            {
+                _diagnostics.Report(attribute.Span,
+                    $"{name} requires " + (expected.Item1 == expected.Item2
+                        ? $"{expected.Item1} argument(s)."
+                        : "at least one argument."));
+                continue;
+            }
+            if (kind is ParameterValidationKind.Length or ParameterValidationKind.Count &&
+                (!TryGetNonNegativeInt(arguments[0], out var minimum) ||
+                 !TryGetNonNegativeInt(arguments[1], out var maximum) || minimum > maximum))
+            {
+                _diagnostics.Report(attribute.Span,
+                    $"{name} bounds must be non-negative integers with minimum not greater than maximum.");
+                continue;
+            }
+            if (kind == ParameterValidationKind.Range &&
+                (arguments[0] is not IComparable rangeMinimum || arguments[1] is null ||
+                 CompareValidationConstants(rangeMinimum, arguments[1]!) > 0))
+            {
+                _diagnostics.Report(attribute.Span,
+                    $"{name} bounds must have minimum not greater than maximum.");
+                continue;
+            }
+            if (kind == ParameterValidationKind.Pattern && arguments[0] is not string)
+            {
+                _diagnostics.Report(attribute.Span, "ValidatePattern requires a constant string pattern.");
+                continue;
+            }
+            if (kind == ParameterValidationKind.Pattern)
+            {
+                try
+                {
+                    _ = new System.Text.RegularExpressions.Regex(
+                        (string)arguments[0]!,
+                        System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+                        TimeSpan.FromSeconds(1));
+                }
+                catch (ArgumentException)
+                {
+                    _diagnostics.Report(attribute.Span,
+                        "ValidatePattern requires a valid regular expression.");
+                    continue;
+                }
+            }
+            validations.Add(new ParameterValidationMetadata(kind.Value, arguments.ToArray()));
+        }
+        return validations.ToArray();
+    }
+
+    private static ParameterValidationKind? ParseValidationKind(string name) => name.ToUpperInvariant() switch
+    {
+        "VALIDATENOTNULL" => ParameterValidationKind.NotNull,
+        "VALIDATENOTNULLOREMPTY" => ParameterValidationKind.NotNullOrEmpty,
+        "VALIDATERANGE" => ParameterValidationKind.Range,
+        "VALIDATESET" => ParameterValidationKind.Set,
+        "VALIDATEPATTERN" => ParameterValidationKind.Pattern,
+        "VALIDATELENGTH" => ParameterValidationKind.Length,
+        "VALIDATECOUNT" => ParameterValidationKind.Count,
+        _ => null,
+    };
+
+    private static bool TryGetValidationConstant(ExpressionSyntax expression, out object? value)
+    {
+        if (expression is ParenthesizedExpressionSyntax parenthesized)
+        {
+            return TryGetValidationConstant(parenthesized.Expression, out value);
+        }
+        if (expression is LiteralExpressionSyntax literal)
+        {
+            value = literal.Value;
+            return true;
+        }
+        if (expression is UnaryExpressionSyntax { Operand: LiteralExpressionSyntax { Value: long number } } unary &&
+            unary.OperatorToken.Kind is SyntaxKind.PlusToken or SyntaxKind.MinusToken)
+        {
+            value = unary.OperatorToken.Kind == SyntaxKind.MinusToken ? checked(-number) : number;
+            return true;
+        }
+        value = null;
+        return false;
+    }
+
+    private static bool TryGetNonNegativeInt(object? value, out int result)
+    {
+        if (value is long number && number is >= 0 and <= int.MaxValue)
+        {
+            result = (int)number;
+            return true;
+        }
+        result = 0;
+        return false;
+    }
+
+    private static int CompareValidationConstants(IComparable left, object right)
+    {
+        try
+        {
+            var converted = Convert.ChangeType(
+                right, left.GetType(), System.Globalization.CultureInfo.InvariantCulture);
+            return left.CompareTo(converted);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidCastException or
+            FormatException or OverflowException)
+        {
+            return 1;
+        }
     }
 
     private string[] GetParameterAliases(ParameterSyntax parameter)
