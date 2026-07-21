@@ -171,6 +171,8 @@ internal static class NativeCommand
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        if (session.NativeWorkingDirectory is { } workingDirectory)
+            startInfo.WorkingDirectory = workingDirectory;
         foreach (var argument in arguments)
         {
             startInfo.ArgumentList.Add(Convert.ToString(argument, CultureInfo.InvariantCulture) ?? string.Empty);

@@ -56,6 +56,26 @@ internal sealed class RuntimeScope(
         function = null!;
         return false;
     }
+
+    public IEnumerable<KeyValuePair<string, VariableState>> EnumerateVariables() =>
+        Enumerate(scope => scope.Variables);
+
+    public IEnumerable<KeyValuePair<string, SessionFunction>> EnumerateFunctions() =>
+        Enumerate(scope => scope.Functions);
+
+    public IEnumerable<KeyValuePair<string, string>> EnumerateAliases() =>
+        Enumerate(scope => scope.Aliases);
+
+    private IEnumerable<KeyValuePair<string, T>> Enumerate<T>(
+        Func<RuntimeScope, Dictionary<string, T>> selector)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var scope = this; scope is not null; scope = scope.Parent)
+        {
+            foreach (var item in selector(scope))
+                if (seen.Add(item.Key)) yield return item;
+        }
+    }
 }
 
 internal sealed class ScopeLease(EvaluationSession session, RuntimeScope previous) : IDisposable

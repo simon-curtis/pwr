@@ -1,4 +1,5 @@
 using Pwr.Language.Semantics;
+using Pwr.Language.Runtime.Providers;
 
 namespace Pwr.Language.Runtime;
 
@@ -18,6 +19,7 @@ public sealed class EvaluationSession : ISemanticResolver
     internal RuntimeScope RootScope => _globalScope;
     private readonly Dictionary<string, RuntimeCommand> _commands = new(StringComparer.OrdinalIgnoreCase);
     private ModuleRuntime? _modules;
+    private ProviderSession? _providers;
     private readonly object _moduleCommandGate = new();
     private bool _moduleCommandsRegistered;
     private readonly Dictionary<string, string?> _nativeCommands = new(StringComparer.OrdinalIgnoreCase);
@@ -36,6 +38,28 @@ public sealed class EvaluationSession : ISemanticResolver
     private int _nextPipelineId;
     private int _pipelineCapacity = PipelineExecutionPlan.DefaultCapacity;
     private ModuleRuntime Modules => _modules ??= new ModuleRuntime(this);
+
+    /// <summary>Session-local providers, drives, and current locations.</summary>
+    public ProviderSession Providers => _providers ??= new ProviderSession(this);
+
+    internal string? NativeWorkingDirectory => _providers?.GetNativeWorkingDirectory();
+
+    internal IReadOnlyDictionary<string, object?> VisibleVariables() =>
+        CurrentRuntimeScope.EnumerateVariables().ToDictionary(
+            item => item.Key.TrimStart('$'), item => item.Value.Value,
+            StringComparer.OrdinalIgnoreCase);
+
+    internal IReadOnlyDictionary<string, object?> VisibleFunctions() =>
+        CurrentRuntimeScope.EnumerateFunctions().ToDictionary(
+            item => item.Key, item => (object?)item.Key, StringComparer.OrdinalIgnoreCase);
+
+    internal IReadOnlyDictionary<string, object?> VisibleAliases() =>
+        CurrentRuntimeScope.EnumerateAliases().ToDictionary(
+            item => item.Key, item => (object?)item.Value, StringComparer.OrdinalIgnoreCase);
+
+    internal void SetAlias(string name, string target) => CurrentRuntimeScope.Aliases[name] = target;
+    internal bool RemoveAlias(string name) => CurrentRuntimeScope.Aliases.Remove(name);
+    internal bool RemoveFunction(string name) => CurrentRuntimeScope.Functions.Remove(name);
 
     /// <summary>Cancellation observed by bytecode loops and command invocations.</summary>
     public CancellationToken CancellationToken { get; set; }

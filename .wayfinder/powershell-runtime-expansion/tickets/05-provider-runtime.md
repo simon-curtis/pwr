@@ -2,6 +2,7 @@
 title: Implement the provider and drive runtime
 label: wayfinder:task
 status: open
+assignee: codex
 blocked_by:
   - Implement modules and scope isolation
 ---
