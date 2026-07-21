@@ -62,7 +62,10 @@ output is read line-by-line while pipeline input is written concurrently, which
 avoids full-output buffering and stdin/stdout pipe deadlocks. Native standard
 error remains separate and `$LASTEXITCODE` is updated after full enumeration;
 stopping early terminates the remaining native process tree. Asynchronous
-bounded backpressure is a subsequent compatibility slice.
+and native stages share a bounded channel plan (default capacity 32) with named
+stages, linked cancellation, ordered record envelopes, concurrent stdin/stdout/
+stderr draining, and deterministic completion. Purely synchronous managed
+pipelines retain the direct pull path and do not allocate channels or tasks.
 
 The bytecode runtime lowers literals, variables, arithmetic,
 comparisons, arrays, hashtables, branches, `for`, `foreach`, `while`, and `do`
@@ -155,7 +158,7 @@ tree interpreter. PowerShell typed catch filters and catch automatic
 variables are implemented for script and eligible runtime failures; PowerShell
 does not use C#-style `catch when` clauses. The built-in command catalog is broader
 than the native command implementations, and modules, providers, remoting,
-jobs, workflows, classes, and asynchronous bounded pipeline backpressure remain
+jobs, workflows, and classes remain
 outside this runtime sequence.
 
 `EvaluationSession.RegisterCommand()` lets a host install commands without
@@ -198,6 +201,14 @@ native executable arguments are never converted. Evaluation sessions
 carry a cancellation token; bytecode and interpreter loops observe it, native
 waits terminate the child process tree, and Ctrl+C cancels the active REPL
 submission without ending the session.
+`EvaluationSession.RegisterAsyncCommand()` installs a bounded asynchronous
+stage whose `AsyncCommandContext.PipelineInput` is an `IAsyncEnumerable<object?>`.
+`PipelineCapacity` configures every bounded port; `LastPipelineMetrics` reports
+stage identities, terminal states, peak occupancy, and live-stage count.
+`CancelActivePipelines()` and `WaitForPipelinesAsync()` give REPL, job, and
+remoting hosts deterministic shutdown primitives. Success, error, warning,
+verbose, debug, information, and progress outputs remain distinct on
+`EvaluationResult`; none are wrapped as success records.
 
 Hosts that repeatedly execute a script can call `Compilation.CompileBytecode()`
 once and reuse the returned `CompiledScript`. Its `Evaluate()` method performs
@@ -317,6 +328,18 @@ general command, pipeline, string, or object-heavy workloads. Hosts can pass
 `BytecodeExecutionMode.VirtualMachine` to `CompiledScript.Evaluate()` to force
 portable execution; automatic mode uses CLR code generation only when the
 program and its observable result types are supported exactly.
+
+Measure synchronous fast-path and bounded asynchronous pipeline throughput at
+1, 4, and N stages for cheap, conversion-heavy, and native streaming records:
+
+```powershell
+dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-pipeline --records 1000 --capacity 32 --stages 8 --warmup 10 --iterations 30
+```
+
+The probe reports median/P95 completion latency, records per second, maximum
+buffer occupancy, and managed bytes allocated per execution for each workload.
+Native results include process startup and use `pwsh` as a cross-platform stdin/
+stdout streaming fixture; they are not general command-performance claims.
 
 ## VS Code language server
 

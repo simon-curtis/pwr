@@ -34,6 +34,7 @@ performance, correctness, security, and documentation gates.
 
 - [Catch filtered script and runtime failures](tickets/01-exception-filters-runtime-errors.md) — Typed catches, structured error records, statement termination, command-error escalation, rethrow identity, cancellation exclusions, and persistent-session behavior now agree across bytecode and fallback execution.
 - [Lower predicate switch clauses to bytecode](tickets/02-predicate-switch-bytecode.md) — Scoped predicate regions, PowerShell truth/output behavior, control-flow cleanup, interpreter parity, and comma-condition parser recovery now pass the full quality and performance gates.
+- [Add bounded asynchronous pipelines](tickets/03-bounded-async-pipelines.md) — Bounded managed/native execution plans now preserve ordering and stream identity, propagate failures after prior output, cancel blocked stages and process trees deterministically, and retain the synchronous direct-pull fast path.
 
 ## Not yet specified
 

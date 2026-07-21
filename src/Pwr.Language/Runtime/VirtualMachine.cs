@@ -8,6 +8,7 @@ namespace Pwr.Language.Runtime;
 /// <summary>Executes lowered instructions against persistent session state.</summary>
 internal sealed class VirtualMachine
 {
+    private const string PartialPipelineOutputKey = "Pwr.PartialPipelineOutput";
     private readonly BytecodeProgram _program;
     private readonly EvaluationSession _session;
     private readonly VmValue[] _globals;
@@ -545,6 +546,11 @@ internal sealed class VirtualMachine
             }
             catch (Exception exception)
             {
+                if (isEntryPoint && exception.Data[PartialPipelineOutputKey] is object?[] partialOutput)
+                {
+                    foreach (var value in partialOutput) AppendSuccessOutput(value);
+                    exception.Data.Remove(PartialPipelineOutputKey);
+                }
                 BeginExceptionTransfer(exception, instructionIndex);
             }
             if (shouldReturn) return Complete(returnValue);
@@ -594,6 +600,13 @@ internal sealed class VirtualMachine
             out var commandResult))
         {
             if (preserveStream) return VmValue.FromObject(new PipelineStream(commandResult.Output));
+            if (commandResult.Output is PipelineEnumerable)
+            {
+                return Materialize(
+                    VmValue.FromObject(new PipelineStream(commandResult.Output)),
+                    callingProgram,
+                    callingGlobals);
+            }
             var output = CollapseOutput(commandResult.Output);
             SynchronizeLastExitCode(callingProgram, callingGlobals);
             return VmValue.FromObject(output);
@@ -725,9 +738,21 @@ internal sealed class VirtualMachine
     private VmValue Materialize(VmValue value, BytecodeProgram program, VmValue[] globals)
     {
         if (value.ToObject() is not PipelineStream stream) return value;
-        var materialized = VmValue.FromObject(CollapseOutput(stream.Values));
-        SynchronizeLastExitCode(program, globals);
-        return materialized;
+        var output = new List<object?>();
+        try
+        {
+            foreach (var item in stream.Values) AppendOutput(output, item);
+            return VmValue.FromObject(CollapseOutput(output));
+        }
+        catch (Exception exception)
+        {
+            if (output.Count != 0) exception.Data[PartialPipelineOutputKey] = output.ToArray();
+            throw;
+        }
+        finally
+        {
+            SynchronizeLastExitCode(program, globals);
+        }
     }
 
     private bool BindArguments(

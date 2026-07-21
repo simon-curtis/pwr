@@ -22,7 +22,8 @@ raw native-process arguments, and measured performance advantage.
 - The language server has a generated built-in command catalog, but that
   catalog is not yet an executable runtime registry.
 - Pipelines are lazy and synchronous. Native stdin/stdout is concurrent, but
-  managed stages do not yet use bounded asynchronous backpressure.
+  managed and native stages use bounded asynchronous backpressure while wholly
+  synchronous managed pipelines retain direct pull execution.
 - Modules, providers, runtime classes, runspaces/jobs, remoting, and workflows
   do not yet have runtime implementations.
 - A concurrent `tests/Pwr.Corpus` project is present locally. It should become
@@ -56,7 +57,7 @@ WI-12 REPL/host compatibility and WI-13 quality gates apply to all│
 | ID | Work item | State | Primary dependencies |
 |---|---|---|---|
 | WI-01 | [Finish native predicate-switch bytecode](01-predicate-switch-bytecode.md) | Complete | Exception runtime |
-| WI-02 | [Add bounded asynchronous pipelines](02-bounded-async-pipelines.md) | Ready | Exception runtime |
+| WI-02 | [Add bounded asynchronous pipelines](02-bounded-async-pipelines.md) | Complete | Exception runtime |
 | WI-03 | [Implement modules and scope isolation](03-modules-and-scopes.md) | Ready | Exception runtime |
 | WI-04 | [Implement providers and drives](04-providers-and-drives.md) | Blocked | WI-03 |
 | WI-05 | [Create the executable command compatibility ledger](05-command-compatibility-ledger.md) | Blocked | WI-03, WI-04 |

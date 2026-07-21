@@ -642,6 +642,368 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_AsyncPipelineUsesBoundedPlanAndPreservesOrder()
+    {
+        const int count = 64;
+        using var release = new SemaphoreSlim(0, count);
+        var firstConsumer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = new EvaluationSession { PipelineCapacity = 4 };
+        session.RegisterAsyncCommand("Get-Async", _ =>
+            ValueTask.FromResult(AsyncCommandResult.FromOutput(GenerateAsync(count))));
+        session.RegisterAsyncCommand(
+            "Copy-Async",
+            async context =>
+            {
+                firstConsumer.TrySetResult();
+                await release.WaitAsync(context.CancellationToken);
+                return AsyncCommandResult.FromOutput(context.BoundParameters["$Value"]);
+            },
+            parameters:
+            [
+                new CommandParameter("Value", TypeSymbol.Int, ValueFromPipeline: true),
+            ]);
+
+        var evaluation = Task.Run(() =>
+            Compilation.CreateScript("Get-Async | Copy-Async").Evaluate(session));
+        await firstConsumer.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        release.Release(count);
+        var result = await evaluation.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That((object?[])result.Value!).IsEquivalentTo(
+            Enumerable.Range(0, count).Select(index => (object?)(long)index).ToArray());
+        await Assert.That(session.LastPipelineMetrics).IsNotNull();
+        await Assert.That(session.LastPipelineMetrics!.Capacity).IsEqualTo(4);
+        await Assert.That(session.LastPipelineMetrics.MaximumBufferedRecords).IsLessThanOrEqualTo(4);
+        await Assert.That(session.LastPipelineMetrics.StageCount).IsEqualTo(3);
+        await Assert.That(session.LastPipelineMetrics.LiveStages).IsEqualTo(0);
+        await Assert.That(session.LastPipelineMetrics.WasCanceled).IsFalse();
+        await Assert.That(session.LastPipelineMetrics.Stages.Select(stage => stage.Identity).ToArray())
+            .IsEquivalentTo(["source", "Get-Async", "Copy-Async"]);
+        await Assert.That(session.LastPipelineMetrics.Stages.All(stage =>
+            stage.State == PipelineStageState.Completed)).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_SynchronousManagedPipelineRetainsDirectPullFastPath()
+    {
+        var session = new EvaluationSession { PipelineCapacity = 1 };
+        session.RegisterCommand("Get-Sync", _ => new CommandResult(
+            Enumerable.Range(0, 32).Select(index => (object?)(long)index), []));
+        session.RegisterCommand(
+            "Copy-Sync",
+            context => CommandResult.FromOutput(context.BoundParameters["$Value"]),
+            parameters:
+            [
+                new CommandParameter("Value", TypeSymbol.Int, ValueFromPipeline: true),
+            ]);
+
+        var result = Compilation.CreateScript("Get-Sync | Copy-Sync | Copy-Sync").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Output).Count().IsEqualTo(32);
+        await Assert.That(session.LastPipelineMetrics).IsNull();
+    }
+
+    [Test]
+    public async Task Evaluate_FastAsyncConsumerWaitsForGatedProducerWithoutReordering()
+    {
+        const int count = 8;
+        using var release = new SemaphoreSlim(0, 1);
+        var observed = Enumerable.Range(0, count)
+            .Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+            .ToArray();
+        var session = new EvaluationSession { PipelineCapacity = 3 };
+        session.RegisterAsyncCommand("Get-Gated", context => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(GenerateGated(count, release, context.CancellationToken))));
+        session.RegisterAsyncCommand(
+            "Observe-Async",
+            context =>
+            {
+                var value = (long)context.BoundParameters["$Value"]!;
+                observed[(int)value].TrySetResult();
+                return ValueTask.FromResult(AsyncCommandResult.FromOutput(value));
+            },
+            parameters:
+            [
+                new CommandParameter("Value", TypeSymbol.Int, ValueFromPipeline: true),
+            ]);
+
+        var evaluation = Task.Run(() =>
+            Compilation.CreateScript("Get-Gated | Observe-Async").Evaluate(session));
+        for (var index = 0; index < count; index++)
+        {
+            release.Release();
+            await observed[index].Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        var result = await evaluation.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(result.Output).IsEquivalentTo(
+            Enumerable.Range(0, count).Select(index => (object?)(long)index).ToArray());
+        await Assert.That(session.LastPipelineMetrics!.MaximumBufferedRecords).IsLessThanOrEqualTo(3);
+        await Assert.That(session.LastPipelineMetrics.LiveStages).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Evaluate_AsyncPipelineEarlyStopDisposesUpstreamAndEveryStage()
+    {
+        var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = new EvaluationSession { PipelineCapacity = 2 };
+        session.RegisterAsyncCommand("Get-Infinite", context => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(GenerateUntilDisposed(disposed, context.CancellationToken))));
+        session.RegisterCommand("Select-First", context => new CommandResult(
+            context.PipelineInput.Take(1), []));
+
+        var result = Compilation.CreateScript("Get-Infinite | Select-First").Evaluate(session);
+        await disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(0L);
+        await Assert.That(session.LastPipelineMetrics).IsNotNull();
+        await Assert.That(session.LastPipelineMetrics!.WasCanceled).IsTrue();
+        await Assert.That(session.LastPipelineMetrics.LiveStages).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Evaluate_CancellationReleasesWriterBlockedOnFullAsyncBuffer()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var consumerGate = new SemaphoreSlim(0, 1);
+        var writerBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var consumerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = new EvaluationSession
+        {
+            CancellationToken = cancellation.Token,
+            PipelineCapacity = 2,
+        };
+        session.RegisterAsyncCommand("Get-Fast", context => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(GeneratePastCapacity(
+                session.PipelineCapacity, writerBlocked, context.CancellationToken))));
+        session.RegisterAsyncCommand(
+            "Wait-Consumer",
+            async context =>
+            {
+                consumerStarted.TrySetResult();
+                await consumerGate.WaitAsync(context.CancellationToken);
+                return AsyncCommandResult.FromOutput(context.BoundParameters["$Value"]);
+            },
+            parameters:
+            [
+                new CommandParameter("Value", TypeSymbol.Int, ValueFromPipeline: true),
+            ]);
+
+        var evaluation = Task.Run(() =>
+            Compilation.CreateScript("Get-Fast | Wait-Consumer").Evaluate(session));
+        await consumerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await writerBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(session.ActivePipelineCount).IsEqualTo(1);
+        cancellation.Cancel();
+        var wasCanceled = false;
+        try
+        {
+            _ = await evaluation.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        await session.WaitForPipelinesAsync();
+        await Assert.That(wasCanceled).IsTrue();
+        await Assert.That(session.ActivePipelineCount).IsEqualTo(0);
+        await Assert.That(session.LastPipelineMetrics).IsNotNull();
+        await Assert.That(session.LastPipelineMetrics!.MaximumBufferedRecords).IsLessThanOrEqualTo(2);
+        await Assert.That(session.LastPipelineMetrics.LiveStages).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Evaluate_CancellationReleasesReaderBlockedOnEmptyAsyncBuffer()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var producerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = new EvaluationSession
+        {
+            CancellationToken = cancellation.Token,
+            PipelineCapacity = 2,
+        };
+        session.RegisterAsyncCommand("Wait-Producer", context => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(WaitForCancellation(producerStarted, context.CancellationToken))));
+
+        var evaluation = Task.Run(() =>
+            Compilation.CreateScript("Wait-Producer | Out-String").Evaluate(session));
+        await producerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(session.ActivePipelineCount).IsEqualTo(1);
+        cancellation.Cancel();
+        var wasCanceled = false;
+        try
+        {
+            _ = await evaluation.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        await session.WaitForPipelinesAsync();
+        await Assert.That(wasCanceled).IsTrue();
+        await Assert.That(session.ActivePipelineCount).IsEqualTo(0);
+        await Assert.That(session.LastPipelineMetrics).IsNotNull();
+        await Assert.That(session.LastPipelineMetrics!.LiveStages).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Evaluate_AsyncPipelineBindingErrorsContinueOrStopAndRemainSeparate()
+    {
+        var session = new EvaluationSession { PipelineCapacity = 2 };
+        session.RegisterAsyncCommand(
+            "Convert-Async",
+            context =>
+            {
+                var value = (long)context.BoundParameters["$Value"]!;
+                return ValueTask.FromResult(new AsyncCommandResult(
+                    GenerateAsyncResult(value),
+                    value == 2 ? ["record-two"] : []));
+            },
+            TypeSymbol.Int,
+            parameters:
+            [
+                new CommandParameter("Value", TypeSymbol.Int, Mandatory: true, ValueFromPipeline: true),
+                new CommandParameter("ErrorAction", TypeSymbol.String, Aliases: ["ea"]),
+            ]);
+
+        var continued = Compilation.CreateScript("@('1', 'bad', '2') | Convert-Async")
+            .Evaluate(session);
+        var stopped = Compilation.CreateScript("""
+            try { @('1', 'bad', '2') | Convert-Async -ErrorAction Stop }
+            catch { 'caught' }
+            """).Evaluate(session);
+
+        await Assert.That(continued.Diagnostics).IsEmpty();
+        await Assert.That((object?[])continued.Value!).IsEquivalentTo([(object?)1L, 2L]);
+        await Assert.That(continued.ErrorOutput).Count().IsEqualTo(2);
+        await Assert.That(continued.ErrorOutput.Any(error =>
+            error.Contains("'bad'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(continued.ErrorOutput).Contains("record-two");
+        await Assert.That(stopped.Diagnostics).IsEmpty();
+        await Assert.That(stopped.Output).Count().IsEqualTo(2);
+        await Assert.That(stopped.Output[0]).IsEqualTo(1L);
+        await Assert.That(stopped.Output[1]).IsEqualTo("caught");
+        await Assert.That(session.LastPipelineMetrics!.LiveStages).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Evaluate_AsyncPipelineKeepsEveryNonSuccessStreamSeparate()
+    {
+        var session = new EvaluationSession { PipelineCapacity = 2 };
+        session.RegisterAsyncCommand("Write-Streams", _ => ValueTask.FromResult(
+            new AsyncCommandResult(
+                GenerateAsyncResult(42),
+                ["error"],
+                Streams: new CommandStreamOutput(
+                    Warnings: ["warning"],
+                    Verbose: ["verbose"],
+                    Debug: ["debug"],
+                    Information: ["information"],
+                    Progress: ["progress"]))));
+
+        var result = Compilation.CreateScript("Write-Streams").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Output).IsEquivalentTo([(object?)42L]);
+        await Assert.That(result.ErrorOutput).IsEquivalentTo(["error"]);
+        await Assert.That(result.WarningOutput).IsEquivalentTo(["warning"]);
+        await Assert.That(result.VerboseOutput).IsEquivalentTo(["verbose"]);
+        await Assert.That(result.DebugOutput).IsEquivalentTo(["debug"]);
+        await Assert.That(result.InformationOutput).IsEquivalentTo(["information"]);
+        await Assert.That(result.ProgressOutput).IsEquivalentTo(["progress"]);
+    }
+
+    [Test]
+    public async Task Evaluate_RepeatedAsyncPipelineCancellationLeavesSessionReusable()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = new EvaluationSession { PipelineCapacity = 2 };
+        session.RegisterAsyncCommand("Wait-Async", context => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(WaitForCancellation(started, context.CancellationToken))));
+        session.RegisterAsyncCommand("Get-One", _ => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(1L)));
+
+        for (var iteration = 0; iteration < 3; iteration++)
+        {
+            using var cancellation = new CancellationTokenSource();
+            session.CancellationToken = cancellation.Token;
+            started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var evaluation = Task.Run(() => Compilation.CreateScript("Wait-Async").Evaluate(session));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            try
+            {
+                _ = await evaluation.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (OperationCanceledException) { }
+            await Assert.That(session.LastPipelineMetrics!.LiveStages).IsEqualTo(0);
+        }
+
+        session.CancellationToken = CancellationToken.None;
+        var successful = Compilation.CreateScript("Get-One").Evaluate(session);
+        await Assert.That(successful.Diagnostics).IsEmpty();
+        await Assert.That(successful.Value).IsEqualTo(1L);
+        await Assert.That(session.LastPipelineMetrics!.LiveStages).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Evaluate_AsyncEmptyScalarAndThrowingSourcesCompleteDeterministically()
+    {
+        var session = new EvaluationSession { PipelineCapacity = 2 };
+        session.RegisterAsyncCommand("Get-Empty", _ => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(GenerateAsync(0))));
+        session.RegisterAsyncCommand("Get-Scalar", _ => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(42L)));
+        session.RegisterAsyncCommand("Get-Throwing", context => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(GenerateThenThrow(context.CancellationToken))));
+
+        var result = Compilation.CreateScript("""
+            Get-Empty
+            Get-Scalar
+            try { Get-Throwing } catch { 'caught' }
+            """).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Output).Count().IsEqualTo(3);
+        await Assert.That(result.Output[0]).IsEqualTo(42L);
+        await Assert.That(result.Output[1]).IsEqualTo(1L);
+        await Assert.That(result.Output[2]).IsEqualTo("caught");
+        await Assert.That(session.LastPipelineMetrics).IsNotNull();
+        await Assert.That(session.LastPipelineMetrics!.LiveStages).IsEqualTo(0);
+        await Assert.That(session.LastPipelineMetrics.Stages.Any(stage =>
+            stage.State == PipelineStageState.Faulted &&
+            stage.Error!.Contains("source-failed", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterFallbackConsumesBoundedAsyncPipeline()
+    {
+        var session = new EvaluationSession { PipelineCapacity = 2 };
+        session.RegisterAsyncCommand("Get-Async", _ => ValueTask.FromResult(
+            AsyncCommandResult.FromOutput(GenerateAsync(3))));
+        session.RegisterAsyncCommand(
+            "Copy-Async",
+            context => ValueTask.FromResult(AsyncCommandResult.FromOutput(
+                context.BoundParameters["$Value"])),
+            parameters:
+            [
+                new CommandParameter("Value", TypeSymbol.Int, ValueFromPipeline: true),
+            ]);
+
+        var result = Compilation.CreateScript("trap { }\nGet-Async | Copy-Async").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)0L, 1L, 2L]);
+        await Assert.That(session.LastPipelineMetrics!.LiveStages).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Evaluate_UserFunctionBindsAndConvertsEveryPipelineRecordInBytecode()
     {
         const string source = """
@@ -1062,6 +1424,33 @@ public sealed class CompilationTests
         await Assert.That(result.Diagnostics).IsEmpty();
         await Assert.That(result.Value).IsTypeOf<string>();
         await Assert.That(((string)result.Value!).Length).IsGreaterThan(0);
+    }
+
+    [Test]
+    public async Task Evaluate_AsyncManagedNativePipelineDrainsStdinStdoutAndStderrConcurrently()
+    {
+        const int count = 128;
+        var session = new EvaluationSession { PipelineCapacity = 4 };
+        session.RegisterAsyncCommand("Get-Lines", _ =>
+            ValueTask.FromResult(AsyncCommandResult.FromOutput(GenerateAsync(count))));
+        const string source = """
+            Get-Lines | pwsh -NoLogo -NoProfile -NonInteractive -Command '$input | ForEach-Object { $_; [Console]::Error.WriteLine("err-$_") }'
+            $LASTEXITCODE
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Output).Count().IsEqualTo(count + 1);
+        await Assert.That(result.Output[0]).IsEqualTo("0");
+        await Assert.That(result.Output[count - 1]).IsEqualTo("127");
+        await Assert.That(result.Output[count]).IsEqualTo(0L);
+        await Assert.That(result.ErrorOutput).Count().IsEqualTo(count);
+        await Assert.That(result.ErrorOutput[0]).IsEqualTo("err-0");
+        await Assert.That(result.ErrorOutput[^1]).IsEqualTo("err-127");
+        await Assert.That(session.LastPipelineMetrics).IsNotNull();
+        await Assert.That(session.LastPipelineMetrics!.MaximumBufferedRecords).IsLessThanOrEqualTo(4);
+        await Assert.That(session.LastPipelineMetrics.LiveStages).IsEqualTo(0);
     }
 
     [Test]
@@ -1866,6 +2255,88 @@ public sealed class CompilationTests
     {
         yield return 1L;
         throw new InvalidOperationException("The downstream stage should stop after the first value.");
+    }
+
+    private static async IAsyncEnumerable<object?> GenerateAsync(
+        int count,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        for (var index = 0; index < count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return (long)index;
+            await Task.Yield();
+        }
+    }
+
+    private static async IAsyncEnumerable<object?> GenerateUntilDisposed(
+        TaskCompletionSource disposed,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        try
+        {
+            long value = 0;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return value++;
+                await Task.Yield();
+            }
+        }
+        finally
+        {
+            disposed.TrySetResult();
+        }
+    }
+
+    private static async IAsyncEnumerable<object?> GenerateGated(
+        int count,
+        SemaphoreSlim release,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        for (var index = 0; index < count; index++)
+        {
+            await release.WaitAsync(cancellationToken);
+            yield return (long)index;
+        }
+    }
+
+    private static async IAsyncEnumerable<object?> GeneratePastCapacity(
+        int capacity,
+        TaskCompletionSource writerBlocked,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        for (var index = 0; ; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (index == capacity + 1) writerBlocked.TrySetResult();
+            yield return (long)index;
+            await Task.Yield();
+        }
+    }
+
+    private static async IAsyncEnumerable<object?> WaitForCancellation(
+        TaskCompletionSource started,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        started.TrySetResult();
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        yield break;
+    }
+
+    private static async IAsyncEnumerable<object?> GenerateAsyncResult(long value)
+    {
+        yield return value;
+        await Task.CompletedTask.ConfigureAwait(false);
+    }
+
+    private static async IAsyncEnumerable<object?> GenerateThenThrow(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        yield return 1L;
+        await Task.Yield();
+        throw new InvalidOperationException("source-failed");
     }
 
     [Test]

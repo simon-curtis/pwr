@@ -109,14 +109,23 @@ to receive the original lazy stream in one call. Iterators preserve downstream
 early-stop disposal, check cancellation between records, and accumulate binding
 and handler errors independently from success output.
 Native stdout and stderr map to the two outputs, and native completion updates
-`$LASTEXITCODE`. Native stdout is pulled one line at a time while stdin is
-written concurrently. Disposing an incompletely consumed native stream stops
-its process tree. The session cancellation token is checked at command
-boundaries and loop back-edges; cancelling a native wait also terminates its
-process tree. A future asynchronous pipeline tier must add bounded
-backpressure while preserving this command boundary. Modules, providers, and
-other host services can extend the same session contract without becoming
-parser or semantic-model special cases.
+`$LASTEXITCODE`. Purely synchronous managed stages remain a direct lazy pull
+chain. The first asynchronous or native stage creates an execution plan with
+named stages and bounded BCL channels; downstream asynchronous stages append to
+that plan. Each port carries a sequence-tagged success envelope, while error,
+warning, verbose, debug, information, and progress streams are recorded
+separately. Capacity defaults to 32 and can be configured per session.
+
+Native stdin, stdout, stderr, process exit, cancellation, and process-tree
+termination are tasks owned by the same plan. Disposing an incompletely
+consumed terminal stream cancels every upstream stage and waits for zero live
+stages. Normal drain does not mark the plan canceled. Parameter conversion and
+binding occur in the consumer stage, after backpressure, once per record.
+`CancelActivePipelines()` and `WaitForPipelinesAsync()` provide explicit host
+shutdown, and completion metrics expose identities, terminal states, peak
+buffer occupancy, and live-stage count. Modules, providers, jobs, and remoting
+can consume the public async-command/session contract without private runtime
+hooks.
 
 The portable VM uses an unboxed tagged value stack and indexed globals. A
 compile-once numeric tier can translate compatible bytecode to CLR IL; this is

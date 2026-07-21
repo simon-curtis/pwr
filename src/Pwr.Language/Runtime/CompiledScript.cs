@@ -27,6 +27,7 @@ public sealed class CompiledScript
         }
         session ??= new EvaluationSession();
         var errorStart = session.ErrorCount;
+        var streamStart = session.GetStreamIndices();
         if (executionMode == BytecodeExecutionMode.Automatic &&
             _numericEntryPoint is not null &&
             !session.CancellationToken.CanBeCanceled)
@@ -45,23 +46,35 @@ public sealed class CompiledScript
                 session.SetVariable(
                     metadata.Name, globals[index], metadata.Type, metadata.IsExplicitlyTyped);
             }
+            var streams = session.GetStreamsSince(streamStart);
             return new EvaluationResult(
                 value,
                 [],
                 ExecutionEngine.TieredJit,
                 session.GetErrorsSince(errorStart),
                 [value],
-                session.GetErrorRecordsSince(errorStart));
+                session.GetErrorRecordsSince(errorStart),
+                streams.Warnings,
+                streams.Verbose,
+                streams.Debug,
+                streams.Information,
+                streams.Progress);
         }
         var virtualMachine = new VirtualMachine(_program, session, _numericInterpreterProgram);
         var interpretedValue = virtualMachine.Execute();
+        var interpretedStreams = session.GetStreamsSince(streamStart);
         return new EvaluationResult(
             interpretedValue,
             [],
             ExecutionEngine.Bytecode,
             session.GetErrorsSince(errorStart),
             virtualMachine.SuccessOutput,
-            session.GetErrorRecordsSince(errorStart));
+            session.GetErrorRecordsSince(errorStart),
+            interpretedStreams.Warnings,
+            interpretedStreams.Verbose,
+            interpretedStreams.Debug,
+            interpretedStreams.Information,
+            interpretedStreams.Progress);
     }
 }
 

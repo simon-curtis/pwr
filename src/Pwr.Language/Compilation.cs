@@ -53,6 +53,7 @@ public sealed class Compilation : IDisposable
     {
         session ??= new EvaluationSession();
         var errorStart = session.ErrorCount;
+        var streamStart = session.GetStreamIndices();
         var diagnostics = new DiagnosticBag();
         diagnostics.AddRange(SyntaxTree.Diagnostics);
         diagnostics.AddRange(SemanticAnalyzer.Analyze(SyntaxTree, Options));
@@ -71,19 +72,32 @@ public sealed class Compilation : IDisposable
         {
             var virtualMachine = new VirtualMachine(bytecode!, session);
             var value = virtualMachine.Execute();
+            var streams = session.GetStreamsSince(streamStart);
             return new EvaluationResult(
                 value,
                 [],
                 ExecutionEngine.Bytecode,
                 session.GetErrorsSince(errorStart),
                 virtualMachine.SuccessOutput,
-                session.GetErrorRecordsSince(errorStart));
+                session.GetErrorRecordsSince(errorStart),
+                streams.Warnings,
+                streams.Verbose,
+                streams.Debug,
+                streams.Information,
+                streams.Progress);
         }
 
         var interpreter = new Interpreter(program, session);
+        var interpretedValue = interpreter.Evaluate();
+        var interpretedStreams = session.GetStreamsSince(streamStart);
         return new EvaluationResult(
-            interpreter.Evaluate(), [], ExecutionEngine.TreeInterpreter, session.GetErrorsSince(errorStart),
-            StructuredErrors: session.GetErrorRecordsSince(errorStart));
+            interpretedValue, [], ExecutionEngine.TreeInterpreter, session.GetErrorsSince(errorStart),
+            StructuredErrors: session.GetErrorRecordsSince(errorStart),
+            Warnings: interpretedStreams.Warnings,
+            VerboseMessages: interpretedStreams.Verbose,
+            DebugMessages: interpretedStreams.Debug,
+            InformationMessages: interpretedStreams.Information,
+            ProgressMessages: interpretedStreams.Progress);
     }
 
     /// <summary>

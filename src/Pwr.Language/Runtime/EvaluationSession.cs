@@ -14,9 +14,62 @@ public sealed class EvaluationSession : ISemanticResolver
     private readonly List<string> _errorOutput = [];
     private readonly List<RuntimeErrorRecord> _errorOutputRecords = [];
     private readonly List<RuntimeErrorRecord> _errorHistory = [];
+    private readonly List<string> _warningOutput = [];
+    private readonly List<string> _verboseOutput = [];
+    private readonly List<string> _debugOutput = [];
+    private readonly List<string> _informationOutput = [];
+    private readonly List<string> _progressOutput = [];
+    private readonly object _streamGate = new();
+    private PipelineExecutionMetrics? _lastPipelineMetrics;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, PipelineExecutionPlan>
+        _activePipelines = new();
+    private int _nextPipelineId;
+    private int _pipelineCapacity = PipelineExecutionPlan.DefaultCapacity;
 
     /// <summary>Cancellation observed by bytecode loops and command invocations.</summary>
     public CancellationToken CancellationToken { get; set; }
+
+    /// <summary>Maximum records buffered between asynchronous pipeline stages.</summary>
+    public int PipelineCapacity
+    {
+        get => _pipelineCapacity;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            _pipelineCapacity = value;
+        }
+    }
+
+    /// <summary>Completion metrics for the most recently drained asynchronous or native pipeline.</summary>
+    public PipelineExecutionMetrics? LastPipelineMetrics => Volatile.Read(ref _lastPipelineMetrics);
+
+    /// <summary>Number of asynchronous pipeline plans that have not completed disposal.</summary>
+    public int ActivePipelineCount => _activePipelines.Count;
+
+    /// <summary>Requests cancellation of every active asynchronous or native pipeline.</summary>
+    public void CancelActivePipelines()
+    {
+        foreach (var plan in _activePipelines.Values) plan.Cancel();
+    }
+
+    /// <summary>Waits for all currently active pipeline stages to stop.</summary>
+    public async ValueTask WaitForPipelinesAsync(CancellationToken cancellationToken = default)
+    {
+        while (!_activePipelines.IsEmpty)
+        {
+            var plans = _activePipelines.Values.ToArray();
+            if (plans.Length == 0) return;
+            try
+            {
+                await Task.WhenAll(plans.Select(plan => plan.Completion))
+                    .WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                foreach (var plan in plans) plan.Complete();
+            }
+        }
+    }
 
     public EvaluationSession()
     {
@@ -54,8 +107,33 @@ public sealed class EvaluationSession : ISemanticResolver
         IReadOnlyList<CommandParameter>? parameters = null,
         string? defaultParameterSetName = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(handler);
+        RegisterCommandCore(name, handler, null, outputType, module, parameters, defaultParameterSetName);
+    }
+
+    /// <summary>Registers or replaces a bounded asynchronous command for subsequent compilations.</summary>
+    public void RegisterAsyncCommand(
+        string name,
+        AsyncCommandHandler handler,
+        TypeSymbol? outputType = null,
+        string module = "session",
+        IReadOnlyList<CommandParameter>? parameters = null,
+        string? defaultParameterSetName = null)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        RegisterCommandCore(name, null, handler, outputType, module, parameters, defaultParameterSetName);
+    }
+
+    private void RegisterCommandCore(
+        string name,
+        CommandHandler? handler,
+        AsyncCommandHandler? asyncHandler,
+        TypeSymbol? outputType,
+        string module,
+        IReadOnlyList<CommandParameter>? parameters,
+        string? defaultParameterSetName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var normalizedParameters = (parameters ?? []).Select(parameter =>
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(parameter.Name);
@@ -134,12 +212,18 @@ public sealed class EvaluationSession : ISemanticResolver
             throw new ArgumentException("A default parameter-set name cannot be empty.", nameof(defaultParameterSetName));
         }
         _commands[name] = new RuntimeCommand(
-            name, outputType ?? TypeSymbol.Any, handler, module, normalizedParameters, normalizedDefaultSetName);
+            name, outputType ?? TypeSymbol.Any, handler, asyncHandler,
+            module, normalizedParameters, normalizedDefaultSetName);
     }
 
-    internal object? GetVariable(string name) => name.Equals("$Error", StringComparison.OrdinalIgnoreCase)
-        ? _errorHistory.ToArray()
-        : Variables.GetValueOrDefault(name)?.Value;
+    internal object? GetVariable(string name)
+    {
+        if (!name.Equals("$Error", StringComparison.OrdinalIgnoreCase))
+        {
+            return Variables.GetValueOrDefault(name)?.Value;
+        }
+        lock (_streamGate) return _errorHistory.ToArray();
+    }
 
     internal void SetVariable(string name, object? value, TypeSymbol type, bool isExplicitlyTyped)
     {
@@ -170,6 +254,11 @@ public sealed class EvaluationSession : ISemanticResolver
         if (_commands.TryGetValue(name, out var command))
         {
             CancellationToken.ThrowIfCancellationRequested();
+            if (command.IsAsync)
+            {
+                result = InvokeAsyncCommand(command, arguments, parameterNames, pipelineInput, hasPipelineInput);
+                return true;
+            }
             if (hasPipelineInput && command.AcceptsPipelineInput)
             {
                 var errors = new List<string>();
@@ -191,7 +280,7 @@ public sealed class EvaluationSession : ISemanticResolver
             {
                 throw RuntimeErrorFactory.Binding(bindingError!);
             }
-            result = command.Handler(new CommandContext(
+            result = command.Handler!(new CommandContext(
                 convertedArguments,
                 boundParameters,
                 pipelineInput,
@@ -215,6 +304,140 @@ public sealed class EvaluationSession : ISemanticResolver
         }
         result = null!;
         return false;
+    }
+
+    private CommandResult InvokeAsyncCommand(
+        RuntimeCommand command,
+        IReadOnlyList<object?> arguments,
+        IReadOnlyList<string?> parameterNames,
+        IEnumerable<object?> pipelineInput,
+        bool hasPipelineInput)
+    {
+        var (plan, input) = GetOrCreatePipelinePlan(pipelineInput);
+        PipelinePort output;
+        if (hasPipelineInput && command.AcceptsPipelineInput)
+        {
+            output = plan.AddStage(command.Name, input,
+                (record, cancellationToken) => InvokeAsyncPipelineRecord(
+                    command, arguments, parameterNames, record, cancellationToken));
+        }
+        else
+        {
+            if (!CommandArgumentConverter.TryBind(
+                command,
+                arguments,
+                parameterNames,
+                hasPipelineInput: false,
+                pipelineValue: null,
+                out var convertedArguments,
+                out var boundParameters,
+                out var selectedParameterSetName,
+                out var bindingError))
+            {
+                throw RuntimeErrorFactory.Binding(bindingError!);
+            }
+            var action = GetErrorAction(boundParameters);
+            output = plan.AddSingleInvocationStage(
+                command.Name,
+                input,
+                (values, cancellationToken) => command.AsyncHandler!(new AsyncCommandContext(
+                    convertedArguments,
+                    boundParameters,
+                    values,
+                    hasPipelineInput,
+                    cancellationToken,
+                    selectedParameterSetName)),
+                result =>
+                {
+                    CompleteCommandErrors(result.Errors, action, allowThrow: true);
+                    CompleteCommandStreams(result.Streams);
+                });
+        }
+
+        return new CommandResult(plan.CreateEnumerable(output), []);
+    }
+
+    private async IAsyncEnumerable<PipelineRecordEnvelope> InvokeAsyncPipelineRecord(
+        RuntimeCommand command,
+        IReadOnlyList<object?> arguments,
+        IReadOnlyList<string?> parameterNames,
+        PipelineRecordEnvelope record,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (!CommandArgumentConverter.TryBind(
+            command,
+            arguments,
+            parameterNames,
+            hasPipelineInput: true,
+            record.Value,
+            out var convertedArguments,
+            out var boundParameters,
+            out var selectedParameterSetName,
+            out var bindingError))
+        {
+            CompleteCommandErrors(
+                [bindingError!], GetPipelineErrorAction(command, arguments, parameterNames), allowThrow: true);
+            yield break;
+        }
+
+        var result = await command.AsyncHandler!(new AsyncCommandContext(
+            convertedArguments,
+            boundParameters,
+            AsyncEnumerableAdapter.Single(record.Value, cancellationToken),
+            HasPipelineInput: true,
+            cancellationToken,
+            selectedParameterSetName)).ConfigureAwait(false);
+        await foreach (var value in result.Output.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            yield return new PipelineRecordEnvelope(record.Sequence, value);
+        }
+        CompleteCommandErrors(result.Errors, GetErrorAction(boundParameters), allowThrow: true);
+        CompleteCommandStreams(result.Streams);
+    }
+
+    internal (PipelineExecutionPlan Plan, PipelinePort Input) GetOrCreatePipelinePlan(
+        IEnumerable<object?> pipelineInput)
+    {
+        if (pipelineInput is PipelineEnumerable existing)
+        {
+            return (existing.Plan, existing.Port);
+        }
+        var pipelineId = Interlocked.Increment(ref _nextPipelineId);
+        PipelineExecutionPlan? plan = null;
+        plan = new PipelineExecutionPlan(
+            PipelineCapacity,
+            metrics =>
+            {
+                Volatile.Write(ref _lastPipelineMetrics, metrics);
+                _activePipelines.TryRemove(pipelineId, out _);
+            },
+            CancellationToken);
+        _activePipelines[pipelineId] = plan;
+        return (plan, plan.AddSource(pipelineInput));
+    }
+
+    private RuntimeErrorAction GetPipelineErrorAction(
+        RuntimeCommand command,
+        IReadOnlyList<object?> arguments,
+        IReadOnlyList<string?> parameterNames)
+    {
+        for (var index = 0; index < parameterNames.Count && index < arguments.Count; index++)
+        {
+            var suppliedName = parameterNames[index]?.TrimStart('-', '$');
+            if (suppliedName is null) continue;
+            var parameter = command.Parameters.FirstOrDefault(candidate =>
+                candidate.Name.TrimStart('$').Equals(suppliedName, StringComparison.OrdinalIgnoreCase) ||
+                candidate.Aliases!.Contains(suppliedName, StringComparer.OrdinalIgnoreCase));
+            if (parameter?.Name.Equals("$ErrorAction", StringComparison.OrdinalIgnoreCase) != true) continue;
+            if (Enum.TryParse<RuntimeErrorAction>(
+                Convert.ToString(arguments[index], System.Globalization.CultureInfo.InvariantCulture),
+                ignoreCase: true,
+                out var action))
+            {
+                return action;
+            }
+        }
+        return GetErrorAction(new Dictionary<string, object?>());
     }
 
     private IEnumerable<object?> InvokePipelineRecords(
@@ -241,7 +464,7 @@ public sealed class EvaluationSession : ISemanticResolver
                 errors.Add(bindingError!);
                 continue;
             }
-            var recordResult = command.Handler(new CommandContext(
+            var recordResult = command.Handler!(new CommandContext(
                 convertedArguments,
                 boundParameters,
                 [pipelineValue],
@@ -276,33 +499,42 @@ public sealed class EvaluationSession : ISemanticResolver
             }
             finally
             {
-                if (!completed) CompleteErrors(errors, allowThrow: false);
+                if (!completed) CompleteOnce(errors, allowThrow: false);
             }
-            CompleteErrors(errors, allowThrow: true);
+            CompleteOnce(errors, allowThrow: true);
         }
 
-        void CompleteErrors(IReadOnlyList<string> errors, bool allowThrow)
+        void CompleteOnce(IReadOnlyList<string> errors, bool allowThrow)
         {
             if (Interlocked.Exchange(ref reported, 1) != 0) return;
-            if (action == RuntimeErrorAction.Stop && errors.Count != 0)
+            CompleteCommandErrors(errors, action, allowThrow);
+            CompleteCommandStreams(result.Streams);
+        }
+    }
+
+    internal void CompleteCommandErrors(
+        IReadOnlyList<string> errors,
+        RuntimeErrorAction action,
+        bool allowThrow)
+    {
+        if (action == RuntimeErrorAction.Stop && errors.Count != 0)
+        {
+            var record = RuntimeErrorRecord.FromException(
+                new PowerShellRuntimeException(errors[0]),
+                "WriteErrorException");
+            if (allowThrow)
             {
-                var record = RuntimeErrorRecord.FromException(
-                    new PowerShellRuntimeException(errors[0]),
-                    "WriteErrorException");
-                if (allowThrow)
-                {
-                    throw ScriptThrowException.FromError(record, ErrorTerminationKind.Script);
-                }
-                RecordError(record, writeOutput: false);
-                return;
+                throw ScriptThrowException.FromError(record, ErrorTerminationKind.Script);
             }
-            if (action != RuntimeErrorAction.Ignore)
+            RecordError(record, writeOutput: false);
+            return;
+        }
+        if (action != RuntimeErrorAction.Ignore)
+        {
+            foreach (var error in errors)
             {
-                foreach (var error in errors)
-                {
-                    RecordError(RuntimeErrorRecord.FromMessage(error),
-                        writeOutput: action == RuntimeErrorAction.Continue);
-                }
+                RecordError(RuntimeErrorRecord.FromMessage(error),
+                    writeOutput: action == RuntimeErrorAction.Continue);
             }
         }
     }
@@ -322,32 +554,95 @@ public sealed class EvaluationSession : ISemanticResolver
     internal void SetLastExitCode(int exitCode) => Variables["$LASTEXITCODE"] = new(
         TypeSymbol.Int, IsExplicitlyTyped: true, (long)exitCode);
 
-    internal int ErrorCount => _errorOutput.Count;
+    internal int ErrorCount
+    {
+        get { lock (_streamGate) return _errorOutput.Count; }
+    }
 
-    internal IReadOnlyList<string> GetErrorsSince(int index) =>
-        index >= _errorOutput.Count ? [] : _errorOutput[index..].ToArray();
+    internal PipelineStreamIndices GetStreamIndices()
+    {
+        lock (_streamGate)
+        {
+            return new PipelineStreamIndices(
+                _errorOutput.Count,
+                _warningOutput.Count,
+                _verboseOutput.Count,
+                _debugOutput.Count,
+                _informationOutput.Count,
+                _progressOutput.Count);
+        }
+    }
 
-    internal IReadOnlyList<RuntimeErrorRecord> GetErrorRecordsSince(int index) =>
-        index >= _errorOutputRecords.Count ? [] : _errorOutputRecords[index..].ToArray();
+    internal IReadOnlyList<string> GetErrorsSince(int index)
+    {
+        lock (_streamGate) return index >= _errorOutput.Count ? [] : _errorOutput[index..].ToArray();
+    }
 
-    internal IReadOnlyList<RuntimeErrorRecord> GetErrorHistory() => _errorHistory.ToArray();
+    internal IReadOnlyList<RuntimeErrorRecord> GetErrorRecordsSince(int index)
+    {
+        lock (_streamGate)
+        {
+            return index >= _errorOutputRecords.Count ? [] : _errorOutputRecords[index..].ToArray();
+        }
+    }
+
+    internal IReadOnlyList<RuntimeErrorRecord> GetErrorHistory()
+    {
+        lock (_streamGate) return _errorHistory.ToArray();
+    }
+
+    internal PipelineStreamOutput GetStreamsSince(PipelineStreamIndices indices)
+    {
+        lock (_streamGate)
+        {
+            return new PipelineStreamOutput(
+                GetSince(_warningOutput, indices.Warning),
+                GetSince(_verboseOutput, indices.Verbose),
+                GetSince(_debugOutput, indices.Debug),
+                GetSince(_informationOutput, indices.Information),
+                GetSince(_progressOutput, indices.Progress));
+        }
+    }
+
+    internal void CompleteCommandStreams(
+        CommandStreamOutput? streams)
+    {
+        if (streams is null) return;
+        lock (_streamGate)
+        {
+            if (streams.Warnings is not null) _warningOutput.AddRange(streams.Warnings);
+            if (streams.Verbose is not null) _verboseOutput.AddRange(streams.Verbose);
+            if (streams.Debug is not null) _debugOutput.AddRange(streams.Debug);
+            if (streams.Information is not null) _informationOutput.AddRange(streams.Information);
+            if (streams.Progress is not null) _progressOutput.AddRange(streams.Progress);
+        }
+    }
+
+    private static string[] GetSince(List<string> values, int index) =>
+        index >= values.Count ? [] : values[index..].ToArray();
 
     internal void ReportError(string error) => RecordError(RuntimeErrorRecord.FromMessage(error), writeOutput: true);
 
     internal void RecordError(ScriptThrowException exception, bool writeOutput)
     {
-        if (!exception.IsRecorded)
+        lock (_streamGate)
         {
-            AddToErrorHistory(exception.ErrorRecord);
-            exception.MarkRecorded();
+            if (!exception.IsRecorded)
+            {
+                AddToErrorHistory(exception.ErrorRecord);
+                exception.MarkRecorded();
+            }
+            if (writeOutput) WriteError(exception.ErrorRecord);
         }
-        if (writeOutput) WriteError(exception.ErrorRecord);
     }
 
     internal void RecordError(RuntimeErrorRecord error, bool writeOutput)
     {
-        AddToErrorHistory(error);
-        if (writeOutput) WriteError(error);
+        lock (_streamGate)
+        {
+            AddToErrorHistory(error);
+            if (writeOutput) WriteError(error);
+        }
     }
 
     private void AddToErrorHistory(RuntimeErrorRecord error)
@@ -506,6 +801,21 @@ public sealed class EvaluationSession : ISemanticResolver
 }
 
 internal sealed record VariableState(TypeSymbol Type, bool IsExplicitlyTyped, object? Value);
+
+internal readonly record struct PipelineStreamIndices(
+    int Error,
+    int Warning,
+    int Verbose,
+    int Debug,
+    int Information,
+    int Progress);
+
+internal sealed record PipelineStreamOutput(
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<string> Verbose,
+    IReadOnlyList<string> Debug,
+    IReadOnlyList<string> Information,
+    IReadOnlyList<string> Progress);
 
 internal enum RuntimeErrorAction : byte
 {

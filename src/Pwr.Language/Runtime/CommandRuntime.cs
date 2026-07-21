@@ -23,10 +23,19 @@ public sealed record CommandContext(
 public sealed record CommandResult(
     IEnumerable<object?> Output,
     IReadOnlyList<string> Errors,
-    int ExitCode = 0)
+    int ExitCode = 0,
+    CommandStreamOutput? Streams = null)
 {
     public static CommandResult FromOutput(params object?[] output) => new(output, []);
 }
+
+/// <summary>Non-success command streams, retained independently from success records.</summary>
+public sealed record CommandStreamOutput(
+    IReadOnlyList<string>? Warnings = null,
+    IReadOnlyList<string>? Verbose = null,
+    IReadOnlyList<string>? Debug = null,
+    IReadOnlyList<string>? Information = null,
+    IReadOnlyList<string>? Progress = null);
 
 /// <summary>Implements a command registered in an evaluation session.</summary>
 public delegate CommandResult CommandHandler(CommandContext context);
@@ -72,7 +81,8 @@ public sealed record CommandParameter(
 internal sealed record RuntimeCommand(
     string Name,
     TypeSymbol OutputType,
-    CommandHandler Handler,
+    CommandHandler? Handler,
+    AsyncCommandHandler? AsyncHandler,
     string Module,
     IReadOnlyList<CommandParameter> Parameters,
     string? DefaultParameterSetName)
@@ -112,6 +122,8 @@ internal sealed record RuntimeCommand(
 
     public bool AcceptsPipelineInput => BindingTable.AcceptsPipelineInput;
 
+    public bool IsAsync => AsyncHandler is not null;
+
     public IReadOnlyList<string> ParameterSetNames { get; } = ParameterSetResolver.GetSetNames(
         Parameters.Select(parameter =>
             (IReadOnlyList<ParameterSetMetadata>)parameter.ParameterSets!.Select(parameterSet =>
@@ -132,76 +144,107 @@ internal static class NativeCommand
         CommandContext context,
         EvaluationSession session)
     {
-        var errors = new List<string>();
-        return new CommandResult(EnumerateOutput(executable, context, session, errors), errors);
+        var (plan, input) = session.GetOrCreatePipelinePlan(context.PipelineInput);
+        var output = plan.AddStreamingStage(
+            $"native:{Path.GetFileName(executable)}",
+            input,
+            (values, emit, cancellationToken) => StreamAsync(
+                executable, context.Arguments, values, context.HasPipelineInput,
+                emit, session, cancellationToken));
+        return new CommandResult(plan.CreateEnumerable(output), []);
     }
 
-    private static IEnumerable<object?> EnumerateOutput(
+    private static async Task StreamAsync(
         string executable,
-        CommandContext context,
+        IReadOnlyList<object?> arguments,
+        IAsyncEnumerable<object?> input,
+        bool hasPipelineInput,
+        Func<object?, ValueTask> emit,
         EvaluationSession session,
-        List<string> errors)
+        CancellationToken cancellationToken)
     {
         var startInfo = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardInput = context.HasPipelineInput,
+            RedirectStandardInput = hasPipelineInput,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        foreach (var argument in context.Arguments)
+        foreach (var argument in arguments)
         {
             startInfo.ArgumentList.Add(Convert.ToString(argument, CultureInfo.InvariantCulture) ?? string.Empty);
         }
 
         using var process = Process.Start(startInfo) ??
             throw new InvalidOperationException($"Could not start native command '{executable}'.");
-        var standardError = process.StandardError.ReadToEndAsync();
-        var input = context.HasPipelineInput
-            ? Task.Run(() => WriteInput(process, context))
-            : Task.CompletedTask;
         var completed = false;
-        using var cancellation = context.CancellationToken.Register(
+        using var cancellation = cancellationToken.Register(
             static state => TryKill((Process)state!), process);
         try
         {
-            while (process.StandardOutput.ReadLine() is { } line)
-            {
-                context.CancellationToken.ThrowIfCancellationRequested();
-                yield return line;
-            }
-            input.GetAwaiter().GetResult();
-            process.WaitForExitAsync(context.CancellationToken).GetAwaiter().GetResult();
-            errors.AddRange(SplitLines(standardError.GetAwaiter().GetResult()));
+            var errors = new List<string>();
+            var inputTask = hasPipelineInput
+                ? WriteInputAsync(process, input, cancellationToken)
+                : Task.CompletedTask;
+            var outputTask = ReadOutputAsync(process, emit, cancellationToken);
+            var errorTask = ReadErrorsAsync(process, errors, cancellationToken);
+            await Task.WhenAll(
+                inputTask,
+                outputTask,
+                errorTask,
+                process.WaitForExitAsync(cancellationToken)).ConfigureAwait(false);
             session.SetLastExitCode(process.ExitCode);
+            session.CompleteCommandErrors(errors, RuntimeErrorAction.Continue, allowThrow: true);
             completed = true;
         }
         finally
         {
             if (!completed) TryKill(process);
-            if (!process.HasExited) process.WaitForExit();
-            if (!completed)
-            {
-                ObserveCleanup(input);
-                ObserveCleanup(standardError);
-            }
+            if (!process.HasExited) await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
         }
     }
 
-    private static void WriteInput(Process process, CommandContext context)
+    private static async Task WriteInputAsync(
+        Process process,
+        IAsyncEnumerable<object?> input,
+        CancellationToken cancellationToken)
     {
         try
         {
-            foreach (var value in context.PipelineInput)
+            await foreach (var value in input.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                context.CancellationToken.ThrowIfCancellationRequested();
-                process.StandardInput.WriteLine(Convert.ToString(value, CultureInfo.InvariantCulture));
+                await process.StandardInput.WriteLineAsync(
+                    Convert.ToString(value, CultureInfo.InvariantCulture).AsMemory(),
+                    cancellationToken).ConfigureAwait(false);
             }
         }
+        catch (IOException) when (process.HasExited) { }
         finally
         {
-            process.StandardInput.Close();
+            await process.StandardInput.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ReadOutputAsync(
+        Process process,
+        Func<object?, ValueTask> emit,
+        CancellationToken cancellationToken)
+    {
+        while (await process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        {
+            await emit(line).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ReadErrorsAsync(
+        Process process,
+        List<string> errors,
+        CancellationToken cancellationToken)
+    {
+        while (await process.StandardError.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        {
+            errors.Add(line);
         }
     }
 
@@ -214,18 +257,4 @@ internal static class NativeCommand
         catch (InvalidOperationException) { }
     }
 
-    private static void ObserveCleanup(Task task)
-    {
-        try
-        {
-            task.GetAwaiter().GetResult();
-        }
-        catch (IOException) { }
-        catch (ObjectDisposedException) { }
-        catch (InvalidOperationException) { }
-        catch (OperationCanceledException) { }
-    }
-
-    private static string[] SplitLines(string text) => text
-        .Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
 }
