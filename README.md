@@ -64,10 +64,11 @@ error remains separate and `$LASTEXITCODE` is updated after full enumeration;
 stopping early terminates the remaining native process tree. Asynchronous
 bounded backpressure is a subsequent compatibility slice.
 
-The first bytecode runtime slice lowers literals, variables, arithmetic,
+The bytecode runtime lowers literals, variables, arithmetic,
 comparisons, arrays, hashtables, branches, `for`, `foreach`, `while`, and `do`
-loops, function calls, returns, casts, indexing, and CLR member calls to compact
-instructions. Function parameters and locals use per-call numeric slots, while
+loops, `switch`, `try`/`catch`/`finally`, explicit throws, function calls,
+returns, casts, indexing, and CLR member calls to compact instructions. Function
+parameters and locals use per-call numeric slots, while
 script globals and compiled functions persist in the evaluation session. This
 allows functions declared in one REPL submission to be called by later
 submissions. A same-program function call used as the complete value of
@@ -127,13 +128,24 @@ including case sensitivity, collection input, per-item defaults, all matching
 clauses, scoped `$_`/`$PSItem`, labels, and switch-local `break`/`continue`.
 Predicate scriptblock clauses intentionally retain the tree-interpreter path.
 `try`/`catch`/`finally` and `throw` lower to bytecode exception regions. Typed
-catches select the PowerShell exception type, uncaught throws write error output, and
-`finally` runs on normal completion, rethrow, cancellation, `return`, and
+catches select the PowerShell exception type, uncaught throws write error
+output, and `finally` runs on normal completion, rethrow, cancellation, `return`, and
 labelled or unlabelled `break`/`continue`. Nested regions unwind from inner to
 outer; tail-position calls protected by a region remain ordinary calls so their
 cleanup cannot be skipped. Session globals are committed after cleanup even
 when cancellation escapes. The REPL buffers parser-incomplete input and
 displays a continuation prompt for multi-line submissions.
+
+### Current runtime limits
+
+PWR is not yet a complete PowerShell replacement. Predicate-scriptblock
+`switch` clauses and the remaining explicitly unsupported bound constructs use
+the tree interpreter. Exception filters are not implemented, and typed catches
+currently handle explicit script throws; VM/runtime failures and cancellation
+run `finally` but bypass script catches. The built-in command catalog is broader
+than the native command implementations, and modules, providers, remoting,
+jobs, workflows, classes, and asynchronous bounded pipeline backpressure remain
+outside this runtime sequence.
 
 `EvaluationSession.RegisterCommand()` lets a host install commands without
 moving command behavior into the parser or binder. PWR includes initial

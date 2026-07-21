@@ -2611,6 +2611,59 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_RuntimeSequenceWorksAcrossReplSubmissions()
+    {
+        var session = new EvaluationSession();
+        const string declarations = """
+            function Resolve-Record {
+                [CmdletBinding(DefaultParameterSetName = 'ByCount')]
+                param(
+                    [Parameter(ParameterSetName = 'ByCount', Mandatory = $true, ValueFromPipelineByPropertyName = $true)]
+                    [Alias('Count')]
+                    [ValidateRange(1, 50)]
+                    [int]$Value,
+                    [Parameter(ParameterSetName = 'ByName', Mandatory = $true, ValueFromPipelineByPropertyName = $true)]
+                    [Alias('Label')]
+                    [ValidateSet('answer')]
+                    [string]$Name,
+                    [int]$Offset = 2)
+                try {
+                    switch ($Value) {
+                        40 { return $Value + $Offset }
+                        default { throw 'unexpected record' }
+                    }
+                } catch [System.Exception] {
+                    return -1
+                } finally { }
+            }
+            function Finish([int]$Value) { return $Value }
+            """;
+        const string callers = """
+            function Forward {
+                param(
+                    [Parameter(Mandatory = $true)]
+                    [Alias('Input')]
+                    [ValidateRange(1, 50)]
+                    [int]$Value,
+                    [int]$Offset = 2)
+                return Finish ($Value + $Offset)
+            }
+            @(@{ Count = '40' }) | Resolve-Record
+            Forward -Inp '40'
+            """;
+
+        var declaration = Compilation.CreateScript(declarations).Evaluate(session);
+        var call = Compilation.CreateScript(callers).Evaluate(session);
+
+        await Assert.That(declaration.Diagnostics).IsEmpty();
+        await Assert.That(declaration.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(call.Diagnostics).IsEmpty();
+        await Assert.That(call.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(call.Output).IsEquivalentTo([(object?)42L, 42L]);
+        await Assert.That(call.ErrorOutput).IsEmpty();
+    }
+
+    [Test]
     public async Task Evaluate_RegisteredCommandAppliesDefaultAndValidationInBindingOrder()
     {
         var invocations = 0;

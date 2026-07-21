@@ -1,7 +1,7 @@
 ---
 title: Complete the PowerShell-compatible runtime sequence
 label: wayfinder:map
-status: open
+status: closed
 ---
 
 ## Destination
@@ -35,17 +35,13 @@ security, documentation, and performance gates.
 - [Apply default values and validation attributes](tickets/05-defaults-validation.md) — Ordered defaults and seven declarative validations now share conversion-first binding across bytecode, fallback, tail calls, persisted functions, pipelines, and host commands.
 - [Trampoline tail calls across REPL submissions](tickets/06-cross-submission-tail-calls.md) — Session-resolved tail calls now reuse one VM loop across programs while honoring redefinitions, shared globals, current binding metadata, cancellation, and bounded frame growth.
 - [Lower switch statements to bytecode](tickets/07-switch-bytecode.md) — Collection-aware exact, wildcard, and regex switches now lower with multi-match and per-item default behavior, scoped automatic items, labels, break/continue, cancellation, and predicate fallback.
-- [Lower try catch and finally to bytecode](tickets/08-exception-bytecode.md) — Static exception regions and one VM transfer path now implement typed catch, rethrow, nested finally unwinds, return and loop control, cancellation cleanup, error output, and fallback parity.
+- [Lower try catch and finally to bytecode](tickets/08-exception-bytecode.md) — Static exception regions and one VM transfer path now implement typed catch, rethrow, nested finally unwinds, return and loop control, cancellation cleanup, error output, and matching fallback catch behavior.
+- [Audit the completed runtime sequence](tickets/09-runtime-sequence-audit.md) — The integrated REPL/runtime matrix, 279 tests, formatting, dependency audits, fresh publish, and all mandated performance gates pass with precise limitations documented.
 
-## Not yet specified
+## Remaining limitations
 
-- Additional validation attributes exposed while implementing the initial
-  validation set may require follow-up tickets if their conversion ordering or
-  error semantics cannot be resolved inside the existing ticket.
-- Cross-program tail calls may expose session lifetime or function-redefinition
-  rules that require a sharper follow-up ticket.
-- Exception filters and non-local control flow through `finally` may expose
-  additional lowering questions after the core exception regions are working.
+- Exception filters are not implemented. Runtime and cancellation exceptions
+  run `finally` but bypass typed script catches.
 
 ## Out of scope
 
