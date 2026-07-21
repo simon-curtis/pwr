@@ -26,7 +26,9 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
             GetSymbol(assignment, assignment.Variable, SemanticSymbolKind.Variable),
             BindExpression(assignment.Expression),
             assignment.EqualsToken.Kind),
-        ExpressionStatementSyntax expression => new BoundExpressionStatement(BindExpression(expression.Expression)),
+        ExpressionStatementSyntax expression => new BoundExpressionStatement(
+            BindExpression(expression.Expression),
+            SuppressesStatementOutput(expression.Expression)),
         FunctionDeclarationSyntax function => BindFunction(function),
         ReturnStatementSyntax returnStatement => new BoundReturnStatement(
             returnStatement.Expression is null ? null : BindExpression(returnStatement.Expression)),
@@ -183,6 +185,14 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
 
     private BoundExpression? BindOptionalExpression(ExpressionSyntax? syntax) =>
         syntax is null ? null : BindExpression(syntax);
+
+    private static bool SuppressesStatementOutput(ExpressionSyntax expression) => expression switch
+    {
+        AssignmentExpressionSyntax => true,
+        PostfixUnaryExpressionSyntax => true,
+        UnaryExpressionSyntax { OperatorToken.Kind: SyntaxKind.PlusPlusToken or SyntaxKind.MinusMinusToken } => true,
+        _ => false,
+    };
 
     private BoundExpression BindAssignmentTarget(ExpressionSyntax syntax) => syntax switch
     {

@@ -18,6 +18,18 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task IsCompleteSubmission_DetectsMultilineCommaSwitchContinuation()
+    {
+        var incomplete = Compilation.IsCompleteSubmission(
+            Pwr.Language.Text.SourceText.From("switch (1, 2) {\n{ $_ -eq 2 } {"));
+        var complete = Compilation.IsCompleteSubmission(
+            Pwr.Language.Text.SourceText.From("switch (1, 2) {\n{ $_ -eq 2 } { 'match' }\n}"));
+
+        await Assert.That(incomplete).IsFalse();
+        await Assert.That(complete).IsTrue();
+    }
+
+    [Test]
     public async Task Evaluate_FunctionCall_UsesBoundDeclarationAndReturn()
     {
         const string source = """
@@ -2389,6 +2401,228 @@ public sealed class CompilationTests
         await Assert.That(result.Diagnostics).IsEmpty();
         await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
         await Assert.That(result.Output).IsEquivalentTo([(object?)"a", "match"]);
+    }
+
+    [Test]
+    public async Task Evaluate_PredicateBareMutationsAreSilentAndScoped()
+    {
+        const string source = """
+            $count = 0
+            switch (1, 2) {
+                { $local = $_; $local++; $count += 1; ++$local; $_ -eq 2 } { 'match' }
+                default { "default:$($_):$count" }
+            }
+            $count
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"default:$($_):$count", "match", 0L]);
+    }
+
+    [Test]
+    public async Task Evaluate_ParenthesizedPredicateMutationExplicitlyProducesOutput()
+    {
+        const string source = """
+            $count = 0
+            switch (1) { { $local = $_; ($local++); $false } { 'wrong' } default { 'default' } }
+            $count
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"wrong", 0L]);
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterPredicateBareMutationIsSilentAndScoped()
+    {
+        const string source = """
+            $count = 0
+            trap { }
+            switch (1) { { $count++; $false } { 'wrong' } default { 'default' } }
+            $count
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterPredicateMatchesBytecodeCollectionBehavior()
+    {
+        const string source = """
+            trap { }
+            $result = 0
+            switch (1, 2) {
+                { $_ -eq 2 } { $result = 42 }
+                default { $result += 1 }
+            }
+            $result
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_PredicateTruthMatchesPowerShellCollectionRules()
+    {
+        const string source = """
+            switch (1) { { $null } { 'wrong-null' } default { 'null' } }
+            switch (1) { { '' } { 'wrong-empty' } default { 'empty' } }
+            switch (1) { { 0 } { 'wrong-zero' } default { 'zero' } }
+            switch (1) { { @() } { 'wrong-empty-array' } default { 'empty-array' } }
+            switch (1) { { @($false) } { 'wrong-single' } default { 'single-false' } }
+            switch (1) { { $false; $false } { 'multiple-false' } default { 'wrong-multiple' } }
+            switch (1) { { return $false } { 'wrong-return' } default { 'return-false' } }
+            switch (1) { { 'before'; return $false; 'after' } { 'output-return' } default { 'wrong-output' } }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo(
+            [(object?)"null", "empty", "zero", "empty-array", "single-false",
+                "multiple-false", "return-false", "output-return"]);
+    }
+
+    [Test]
+    public async Task Evaluate_PredicateOptionsAndNestedSwitchRestoreAutomaticItem()
+    {
+        const string source = """
+            switch -Regex ('outer') {
+                { switch ('inner') { { $_ -eq 'inner' } { $null } }; $_ -eq 'outer' } { $_ }
+                '^out' { 'regex' }
+            }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"outer", "regex"]);
+    }
+
+    [Test]
+    public async Task Evaluate_PredicateCancellationRunsFinallyBypassesCatchAndCleansState()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var session = new EvaluationSession { CancellationToken = cancellation.Token };
+        session.RegisterCommand("Cancel-Now", _ =>
+        {
+            cancellation.Cancel();
+            return new CommandResult([], []);
+        });
+        _ = Compilation.CreateScript("$markers = @{}").Evaluate(session);
+        var wasCanceled = false;
+
+        try
+        {
+            _ = Compilation.CreateScript("""
+                $value = 10
+                try {
+                    switch (1) {
+                        { try { Cancel-Now; while ($true) { } } finally { $markers.Add('finally', 1) } } { 'wrong' }
+                    }
+                } catch { $markers.Add('catch', 1) }
+                """).Evaluate(session);
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        session.CancellationToken = CancellationToken.None;
+        var reuse = Compilation.CreateScript("@($value, $markers['finally'], $markers['catch'])")
+            .Evaluate(session);
+        await Assert.That(wasCanceled).IsTrue();
+        await Assert.That((object?[])reuse.Value!).IsEquivalentTo([(object?)10L, 1L, null]);
+    }
+
+    [Test]
+    public async Task Evaluate_PredicateScopeIsRestoredAcrossSessionSubmissions()
+    {
+        var session = new EvaluationSession();
+        _ = Compilation.CreateScript("$outer = 10").Evaluate(session);
+        var predicate = Compilation.CreateScript("""
+            switch (1, 2) { { $outer += 1; $_ = 99; $PSItem = 98; $false } { 'wrong' } default { $_ } }
+            """).Evaluate(session);
+        var persisted = Compilation.CreateScript("@($outer, $_, $PSItem)").Evaluate(session);
+
+        await Assert.That(predicate.Diagnostics).IsEmpty();
+        await Assert.That(predicate.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(predicate.Output).IsEquivalentTo([(object?)1L, 2L]);
+        await Assert.That((object?[])persisted.Value!).IsEquivalentTo([(object?)10L, null, null]);
+    }
+
+    [Test]
+    public async Task Evaluate_PredicateControlTransfersRunNestedFinallyInOrder()
+    {
+        var markers = new List<string>();
+        var session = new EvaluationSession();
+        session.RegisterCommand("Record-Marker", context =>
+        {
+            markers.Add((string)context.Arguments.Single()!);
+            return new CommandResult([], []);
+        });
+        const string source = """
+            :scan switch (1, 2, 3) {
+                {
+                    try {
+                        try {
+                            if ($_ -eq 1) { continue scan }
+                            if ($_ -eq 2) { break scan }
+                            $false
+                        } finally { Record-Marker 'inner' }
+                    } finally { Record-Marker 'outer' }
+                } { 'wrong' }
+                default { 'wrong-default' }
+            }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEmpty();
+        await Assert.That(markers).Count().IsEqualTo(4);
+        await Assert.That(markers[0]).IsEqualTo("inner");
+        await Assert.That(markers[1]).IsEqualTo("outer");
+        await Assert.That(markers[2]).IsEqualTo("inner");
+        await Assert.That(markers[3]).IsEqualTo("outer");
+    }
+
+    [Test]
+    public async Task Evaluate_PredicateThrowReachesTypedCatchAndActionCanReturn()
+    {
+        const string source = """
+            try {
+                switch (1) { { throw 'predicate-failure' } { 'wrong' } }
+            } catch [System.Exception] { 'caught' }
+            function Get-PredicateResult {
+                switch (1) { { $true } { return 'returned' } }
+                return 'wrong'
+            }
+            Get-PredicateResult
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"caught", "returned"]);
     }
 
     [Test]

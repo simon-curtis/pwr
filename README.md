@@ -128,7 +128,8 @@ bounded match timeout.
 Exact, wildcard, and regular-expression `switch` statements lower to bytecode,
 including case sensitivity, collection input, per-item defaults, all matching
 clauses, scoped `$_`/`$PSItem`, labels, and switch-local `break`/`continue`.
-Predicate scriptblock clauses intentionally retain the tree-interpreter path.
+Predicate scriptblock clauses lower to bytecode, including scoped `$_` and
+`$PSItem`, captured output, control flow, and variable restoration.
 `try`/`catch`/`finally` and `throw` lower to bytecode exception regions. Typed
 catches select the underlying exception type for explicit throws, conversions,
 arithmetic, parameter binding, host-command failures, and other eligible runtime
@@ -148,9 +149,9 @@ displays a continuation prompt for multi-line submissions.
 
 ### Current runtime limits
 
-PWR is not yet a complete PowerShell replacement. Predicate-scriptblock
-`switch` clauses and the remaining explicitly unsupported bound constructs use
-the tree interpreter. PowerShell typed catch filters and catch automatic
+PWR is not yet a complete PowerShell replacement. Incomplete built-in command
+coverage and the remaining explicitly unsupported bound constructs use the
+tree interpreter. PowerShell typed catch filters and catch automatic
 variables are implemented for script and eligible runtime failures; PowerShell
 does not use C#-style `catch when` clauses. The built-in command catalog is broader
 than the native command implementations, and modules, providers, remoting,

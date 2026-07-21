@@ -289,7 +289,8 @@ that matched no clause. A hidden matched flag and scoped local for
 `$_`/`$PSItem` preserve nested-switch behavior without overwriting an outer
 value. `continue` advances to the next input, `break` disposes the enumerator
 and exits the switch, and labels can target either the switch or an enclosing
-loop. Predicate scriptblock clauses use the interpreter fallback, which shares
+loop. Predicate scriptblock clauses use bytecode regions with scoped automatic
+variables and captured output; the interpreter fallback shares
 the same collection, output, automatic-variable, and control-flow rules.
 
 Exception lowering records source-independent try, typed-catch, and finally

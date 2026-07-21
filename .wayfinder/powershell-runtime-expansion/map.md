@@ -33,6 +33,7 @@ performance, correctness, security, and documentation gates.
 <!-- Closed ticket links and one-line resolution gists are appended here. -->
 
 - [Catch filtered script and runtime failures](tickets/01-exception-filters-runtime-errors.md) — Typed catches, structured error records, statement termination, command-error escalation, rethrow identity, cancellation exclusions, and persistent-session behavior now agree across bytecode and fallback execution.
+- [Lower predicate switch clauses to bytecode](tickets/02-predicate-switch-bytecode.md) — Scoped predicate regions, PowerShell truth/output behavior, control-flow cleanup, interpreter parity, and comma-condition parser recovery now pass the full quality and performance gates.
 
 ## Not yet specified
 

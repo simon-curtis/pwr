@@ -143,4 +143,28 @@ public sealed class SyntaxTreeTests
         await Assert.That(tree.Root.Statements.Cast<ExpressionStatementSyntax>().All(statement =>
             statement.Expression is not MissingExpressionSyntax)).IsTrue();
     }
+
+    [Test]
+    public async Task Parse_SwitchCommaConditionBuildsOneCommaExpression()
+    {
+        using var tree = SyntaxTree.Parse("switch (1, 2) { default { $_ } }");
+
+        await Assert.That(tree.Diagnostics).IsEmpty();
+        var statement = (SwitchStatementSyntax)tree.Root.Statements.Single();
+        var condition = (CommaExpressionSyntax)statement.Condition;
+        await Assert.That(condition.Elements).Count().IsEqualTo(2);
+        await Assert.That(condition.CommaTokens).Count().IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Parse_SwitchTrailingCommaReportsDiagnosticAndMakesProgress()
+    {
+        const string source = "switch (1,) { default { $_ } }\n$answer = 42";
+
+        using var tree = SyntaxTree.Parse(source);
+
+        await Assert.That(tree.Diagnostics).IsNotEmpty();
+        await Assert.That(tree.Root.Statements).Count().IsEqualTo(2);
+        await Assert.That(tree.Root.Statements[1]).IsTypeOf<AssignmentStatementSyntax>();
+    }
 }

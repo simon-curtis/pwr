@@ -335,7 +335,7 @@ internal sealed class Parser : IDisposable
         var parameters = new List<SyntaxToken>();
         while (Current.Kind == SyntaxKind.ParameterToken) parameters.Add(NextToken());
         var openParenthesis = MatchToken(SyntaxKind.OpenParenthesisToken);
-        var condition = ParseExpression();
+        var condition = ParseCommaExpression();
         var closeParenthesis = MatchToken(SyntaxKind.CloseParenthesisToken);
         SkipSeparators();
         var openBrace = MatchToken(SyntaxKind.OpenBraceToken);
@@ -1018,18 +1018,7 @@ internal sealed class Parser : IDisposable
                 return ParseHashtableExpression();
             case SyntaxKind.OpenParenthesisToken:
                 var open = NextToken();
-                var expression = ParseExpression();
-                if (Current.Kind == SyntaxKind.CommaToken)
-                {
-                    var elements = new List<ExpressionSyntax> { expression };
-                    var commas = new List<SyntaxToken>();
-                    while (Current.Kind == SyntaxKind.CommaToken)
-                    {
-                        commas.Add(NextToken());
-                        elements.Add(ParseExpression());
-                    }
-                    expression = new CommaExpressionSyntax(elements, commas);
-                }
+                var expression = ParseCommaExpression();
                 var close = MatchToken(SyntaxKind.CloseParenthesisToken);
                 return new ParenthesizedExpressionSyntax(open, expression, close);
             case SyntaxKind.TrueKeyword:
@@ -1052,6 +1041,30 @@ internal sealed class Parser : IDisposable
                 var missing = MatchToken(SyntaxKind.NumberToken);
                 return new LiteralExpressionSyntax(missing, 0L);
         }
+    }
+
+    private ExpressionSyntax ParseCommaExpression()
+    {
+        var expression = ParseExpression();
+        if (Current.Kind != SyntaxKind.CommaToken)
+        {
+            return expression;
+        }
+
+        var elements = new List<ExpressionSyntax> { expression };
+        var commas = new List<SyntaxToken>();
+        while (Current.Kind == SyntaxKind.CommaToken)
+        {
+            commas.Add(NextToken());
+            var startPosition = _position;
+            elements.Add(ParseExpression());
+            if (_position == startPosition)
+            {
+                break;
+            }
+        }
+
+        return new CommaExpressionSyntax(elements, commas);
     }
 
     private InvocationOperatorExpressionSyntax ParseInvocationOperatorExpression()

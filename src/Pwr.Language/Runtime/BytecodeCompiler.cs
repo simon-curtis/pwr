@@ -161,7 +161,8 @@ internal sealed class BytecodeCompiler
                 return;
             case BoundExpressionStatement expression:
                 CompileExpression(expression.Expression);
-                Emit(OpCode.SetResult, data: expression.Expression.Type);
+                Emit(expression.SuppressOutput ? OpCode.Pop : OpCode.SetResult,
+                    data: expression.SuppressOutput ? null : expression.Expression.Type);
                 return;
             case BoundIfStatement conditional:
                 CompileIf(conditional);

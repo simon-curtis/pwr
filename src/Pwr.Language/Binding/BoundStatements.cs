@@ -32,10 +32,11 @@ public sealed class BoundAssignmentStatement(
     public SyntaxKind OperatorKind { get; } = operatorKind;
 }
 
-public sealed class BoundExpressionStatement(BoundExpression expression) : BoundStatement
+public sealed class BoundExpressionStatement(BoundExpression expression, bool suppressOutput = false) : BoundStatement
 {
     public override BoundKind Kind => BoundKind.ExpressionStatement;
     public BoundExpression Expression { get; } = expression;
+    public bool SuppressOutput { get; } = suppressOutput;
 }
 
 public sealed record BoundConditionalClause(BoundExpression Condition, BoundBlockStatement Body);

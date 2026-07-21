@@ -97,7 +97,8 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                     assignedValue);
                 return null;
             case BoundExpressionStatement expression:
-                return EvaluateExpression(expression.Expression);
+                var expressionValue = EvaluateExpression(expression.Expression);
+                return expression.SuppressOutput ? null : expressionValue;
             case BoundIfStatement conditional:
                 foreach (var clause in conditional.Clauses)
                 {
