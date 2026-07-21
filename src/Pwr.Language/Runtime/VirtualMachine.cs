@@ -358,9 +358,33 @@ internal sealed class VirtualMachine
                 supplied[slot] = true;
             }
         }
+        string? selectedSetName = null;
+        if (function.ParameterSetNames.Count != 0)
+        {
+            var resolution = ParameterSetResolver.Resolve(
+                function.ParameterSetNames,
+                function.ParameterSets,
+                function.MandatoryParameters,
+                supplied,
+                function.DefaultParameterSetName,
+                out selectedSetName);
+            if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
+            {
+                _session.ReportError(resolution == ParameterSetResolution.NoMatch
+                    ? $"Arguments do not match any parameter set for function '{function.Name}'."
+                    : $"Parameter set cannot be resolved for function '{function.Name}' using the specified arguments.");
+                return false;
+            }
+        }
         for (var slot = 0; slot < function.ParameterNames.Count; slot++)
         {
-            if (!function.MandatoryParameters[slot] || supplied[slot]) continue;
+            var mandatory = function.MandatoryParameters[slot] || selectedSetName is not null &&
+                ParameterSetResolver.IsMandatory(
+                    slot, selectedSetName, function.ParameterSets, function.MandatoryParameters);
+            if (!mandatory || supplied[slot])
+            {
+                continue;
+            }
             _session.ReportError(
                 $"Missing mandatory parameter '{function.ParameterNames[slot]}' for function '{function.Name}'.");
             return false;
@@ -652,9 +676,33 @@ internal sealed class VirtualMachine
                 }
             }
             _count = firstArgument;
+            string? selectedSetName = null;
+            if (function.ParameterSetNames.Count != 0)
+            {
+                var resolution = ParameterSetResolver.Resolve(
+                    function.ParameterSetNames,
+                    function.ParameterSets,
+                    function.MandatoryParameters,
+                    supplied,
+                    function.DefaultParameterSetName,
+                    out selectedSetName);
+                if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
+                {
+                    error = resolution == ParameterSetResolution.NoMatch
+                        ? $"Arguments do not match any parameter set for function '{function.Name}'."
+                        : $"Parameter set cannot be resolved for function '{function.Name}' using the specified arguments.";
+                    return false;
+                }
+            }
             for (var slot = 0; slot < function.ParameterNames.Count; slot++)
             {
-                if (!function.MandatoryParameters[slot] || supplied[slot]) continue;
+                var mandatory = function.MandatoryParameters[slot] || selectedSetName is not null &&
+                    ParameterSetResolver.IsMandatory(
+                        slot, selectedSetName, function.ParameterSets, function.MandatoryParameters);
+                if (!mandatory || supplied[slot])
+                {
+                    continue;
+                }
                 error = $"Missing mandatory parameter '{function.ParameterNames[slot]}' " +
                     $"for function '{function.Name}'.";
                 return false;

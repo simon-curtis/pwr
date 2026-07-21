@@ -395,6 +395,7 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                 .Select(parameter => new ParameterBinding(parameter, CreateParameterSymbol(parameter)))
                 .ToArray();
             ValidateParameterAliases(function.Name.Text, parameterBindings);
+            var defaultParameterSetName = GetDefaultParameterSetName(function);
             var signature = $"{function.Name.Text}({string.Join(", ", parameters.Select(GetParameterSignature))})";
             var symbol = new SemanticSymbol(
                 function.Name.Text,
@@ -404,7 +405,8 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                 displayType: TypeSymbol.Any.Name,
                 module: "script",
                 signature: signature,
-                parameters: parameterBindings.Select(binding => binding.Symbol).ToArray());
+                parameters: parameterBindings.Select(binding => binding.Symbol).ToArray(),
+                defaultParameterSetName: defaultParameterSetName);
             if (!_functions.TryAdd(symbol.Name, new FunctionBinding(function, symbol, parameterBindings)))
             {
                 _diagnostics.Report(function.Name.Span, $"Function '{symbol.Name}' is already declared.");
@@ -534,6 +536,7 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
     private SemanticSymbol CreateParameterSymbol(ParameterSyntax parameter)
     {
         var type = ResolveParameterType(parameter);
+        var parameterAttributes = GetParameterAttributeMetadata(parameter);
         return new SemanticSymbol(
             parameter.Variable.Text,
             SemanticSymbolKind.Parameter,
@@ -541,7 +544,8 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             parameter.Variable.Span,
             signature: $"{parameter.Variable.Text}: {type.Name}",
             aliases: GetParameterAliases(parameter),
-            isMandatory: IsMandatoryParameter(parameter));
+            isMandatory: parameterAttributes.IsMandatory,
+            parameterSets: parameterAttributes.ParameterSets);
     }
 
     private string[] GetParameterAliases(ParameterSyntax parameter)
@@ -566,38 +570,103 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         return aliases.ToArray();
     }
 
-    private bool IsMandatoryParameter(ParameterSyntax parameter)
+    private (bool IsMandatory, ParameterSetMetadata[] ParameterSets) GetParameterAttributeMetadata(
+        ParameterSyntax parameter)
     {
-        var mandatory = false;
+        var commonMandatory = false;
+        var parameterSets = new List<ParameterSetMetadata>();
         foreach (var attribute in parameter.Attributes.Where(attribute =>
             IsAttribute(attribute.Name.Text, "Parameter")))
         {
+            string? parameterSetName = null;
+            var mandatory = false;
             foreach (var argument in attribute.Arguments.OfType<AssignmentExpressionSyntax>())
             {
-                var targetName = argument.Target switch
+                var targetName = GetAssignmentTargetName(argument);
+                if (string.Equals(targetName, "Mandatory", StringComparison.OrdinalIgnoreCase))
                 {
-                    NameExpressionSyntax target => target.Identifier.Text,
-                    LiteralExpressionSyntax { Value: string targetValue } => targetValue,
-                    CommandExpressionSyntax target => target.Command.Text,
-                    _ => null,
-                };
-                if (!string.Equals(targetName, "Mandatory", StringComparison.OrdinalIgnoreCase))
+                    if (argument.Expression is LiteralExpressionSyntax { Value: bool value })
+                    {
+                        mandatory = value;
+                    }
+                    else
+                    {
+                        _diagnostics.Report(
+                            argument.Expression.Span, "Parameter Mandatory must be a constant Boolean value.");
+                    }
+                }
+                else if (string.Equals(targetName, "ParameterSetName", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (argument.Expression is LiteralExpressionSyntax { Value: string value } &&
+                        value.Trim() is { Length: > 0 } normalized)
+                    {
+                        parameterSetName = normalized;
+                    }
+                    else
+                    {
+                        _diagnostics.Report(
+                            argument.Expression.Span,
+                            "ParameterSetName must be a non-empty constant string.");
+                    }
+                }
+            }
+
+            if (parameterSetName is null ||
+                parameterSetName.Equals("__AllParameterSets", StringComparison.OrdinalIgnoreCase))
+            {
+                commonMandatory |= mandatory;
+                continue;
+            }
+            if (parameterSets.Any(set => set.Name.Equals(
+                parameterSetName, StringComparison.OrdinalIgnoreCase)))
+            {
+                _diagnostics.Report(
+                    attribute.Span,
+                    $"Parameter set '{parameterSetName}' is declared more than once for parameter " +
+                    $"'{parameter.Variable.Text}'.");
+                continue;
+            }
+            parameterSets.Add(new ParameterSetMetadata(parameterSetName, mandatory));
+        }
+        return (commonMandatory, parameterSets.ToArray());
+    }
+
+    private string? GetDefaultParameterSetName(FunctionDeclarationSyntax function)
+    {
+        string? result = null;
+        foreach (var attribute in function.Body.Statements.OfType<AttributeStatementSyntax>()
+            .Where(statement => IsAttribute(statement.Attribute.Name.Text, "CmdletBinding")))
+        {
+            foreach (var argument in attribute.Attribute.Arguments.OfType<AssignmentExpressionSyntax>())
+            {
+                if (!string.Equals(
+                    GetAssignmentTargetName(argument), "DefaultParameterSetName", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
-                if (argument.Expression is LiteralExpressionSyntax { Value: bool value })
+                if (argument.Expression is LiteralExpressionSyntax { Value: string value } &&
+                    value.Trim() is { Length: > 0 } normalized)
                 {
-                    mandatory = value;
+                    result = normalized;
                 }
                 else
                 {
                     _diagnostics.Report(
-                        argument.Expression.Span, "Parameter Mandatory must be a constant Boolean value.");
+                        argument.Expression.Span,
+                        "DefaultParameterSetName must be a non-empty constant string.");
                 }
             }
         }
-        return mandatory;
+        return result;
     }
+
+    private static string? GetAssignmentTargetName(AssignmentExpressionSyntax argument) => argument.Target switch
+    {
+        NameExpressionSyntax target => target.Identifier.Text,
+        LiteralExpressionSyntax { Value: string targetValue } => targetValue,
+        CommandExpressionSyntax target => target.Command.Text,
+        _ => null,
+    };
 
     private void ValidateParameterAliases(string functionName, IReadOnlyList<ParameterBinding> parameters)
     {
@@ -1188,9 +1257,36 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                 SemanticOccurrenceRole.Argument);
         }
 
-        foreach (var parameter in function.Parameters.Where(parameter =>
-            parameter.Symbol.IsMandatory && !boundParameters.Contains(parameter.Symbol)))
+        var parameterSets = function.Parameters.Select(parameter => parameter.Symbol.ParameterSets).ToArray();
+        var mandatoryParameters = function.Parameters.Select(parameter => parameter.Symbol.IsMandatory).ToArray();
+        var supplied = function.Parameters.Select(parameter => boundParameters.Contains(parameter.Symbol)).ToArray();
+        var setNames = ParameterSetResolver.GetSetNames(
+            parameterSets, function.Symbol.DefaultParameterSetName);
+        var resolution = ParameterSetResolver.Resolve(
+            setNames,
+            parameterSets,
+            mandatoryParameters,
+            supplied,
+            function.Symbol.DefaultParameterSetName,
+            out var selectedSetName);
+        if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
         {
+            _diagnostics.Report(
+                command.Command.Span,
+                resolution == ParameterSetResolution.NoMatch
+                    ? $"Arguments do not match any parameter set for function '{function.Symbol.Name}'."
+                    : $"Parameter set cannot be resolved for function '{function.Symbol.Name}' using the specified arguments.");
+            return;
+        }
+
+        for (var index = 0; index < function.Parameters.Count; index++)
+        {
+            if (!ParameterSetResolver.IsMandatory(
+                index, selectedSetName, parameterSets, mandatoryParameters) || supplied[index])
+            {
+                continue;
+            }
+            var parameter = function.Parameters[index];
             _diagnostics.Report(
                 command.Command.Span,
                 $"Missing mandatory parameter '{parameter.Symbol.Name}' for function '{function.Symbol.Name}'.");
@@ -1393,7 +1489,8 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             definition.Signature,
             definition.DescriptionProvider,
             definition.DisplayKind,
-            definition.Parameters);
+            definition.Parameters,
+            defaultParameterSetName: definition.DefaultParameterSetName);
 
     private void Record(SyntaxNode node, TypeSymbol type, SemanticSymbol symbol)
     {

@@ -1,3 +1,5 @@
+using Pwr.Language.Semantics;
+
 namespace Pwr.Language.Runtime;
 
 internal static class CommandArgumentConverter
@@ -8,16 +10,21 @@ internal static class CommandArgumentConverter
         IReadOnlyList<string?> parameterNames,
         out object?[] convertedArguments,
         out Dictionary<string, object?> boundParameters,
+        out string? selectedParameterSetName,
         out string? error)
     {
         convertedArguments = arguments.ToArray();
         boundParameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        selectedParameterSetName = null;
+        Span<bool> supplied = command.Parameters.Count <= 128
+            ? stackalloc bool[command.Parameters.Count]
+            : new bool[command.Parameters.Count];
         for (var index = 0; index < convertedArguments.Length && index < parameterNames.Count; index++)
         {
             if (parameterNames[index] is not { } parameterName) continue;
-            var parameter = command.Parameters.FirstOrDefault(candidate =>
-                candidate.Name.Equals(parameterName, StringComparison.OrdinalIgnoreCase));
-            if (parameter is null) continue;
+            var parameterIndex = FindParameter(command.Parameters, parameterName);
+            if (parameterIndex < 0) continue;
+            var parameter = command.Parameters[parameterIndex];
             if (!PowerShellValueConverter.TryConvert(
                 convertedArguments[index], parameter.Type, out convertedArguments[index]))
             {
@@ -26,21 +33,46 @@ internal static class CommandArgumentConverter
                 return false;
             }
             boundParameters[parameter.Name] = convertedArguments[index];
+            supplied[parameterIndex] = true;
         }
-        CommandParameter? missing = null;
-        foreach (var parameter in command.Parameters)
+        var resolution = ParameterSetResolver.Resolve(
+            command.ParameterSetNames,
+            command.ParameterSets,
+            command.MandatoryParameters,
+            supplied,
+            command.DefaultParameterSetName,
+            out selectedParameterSetName);
+        if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
         {
-            if (!parameter.Mandatory || boundParameters.ContainsKey(parameter.Name)) continue;
-            missing = parameter;
-            break;
+            error = resolution == ParameterSetResolution.NoMatch
+                ? $"Arguments do not match any parameter set for command '{command.Name}'."
+                : $"Parameter set cannot be resolved for command '{command.Name}' using the specified arguments.";
+            return false;
         }
-        if (missing is not null)
+        for (var parameterIndex = 0; parameterIndex < command.Parameters.Count; parameterIndex++)
         {
-            error = $"Missing mandatory parameter '{missing.Name}' for command '{command.Name}'.";
+            if (!ParameterSetResolver.IsMandatory(
+                parameterIndex,
+                selectedParameterSetName,
+                command.ParameterSets,
+                command.MandatoryParameters) || supplied[parameterIndex])
+            {
+                continue;
+            }
+            error = $"Missing mandatory parameter '{command.Parameters[parameterIndex].Name}' " +
+                $"for command '{command.Name}'.";
             return false;
         }
         error = null;
         return true;
     }
 
+    private static int FindParameter(IReadOnlyList<CommandParameter> parameters, string name)
+    {
+        for (var index = 0; index < parameters.Count; index++)
+        {
+            if (parameters[index].Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return index;
+        }
+        return -1;
+    }
 }

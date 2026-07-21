@@ -38,7 +38,8 @@ public sealed class EvaluationSession : ISemanticResolver
         CommandHandler handler,
         TypeSymbol? outputType = null,
         string module = "session",
-        IReadOnlyList<CommandParameter>? parameters = null)
+        IReadOnlyList<CommandParameter>? parameters = null,
+        string? defaultParameterSetName = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(handler);
@@ -65,7 +66,25 @@ public sealed class EvaluationSession : ISemanticResolver
                 }
                 return normalized;
             }).ToArray();
-            return parameter with { Name = parameterName, Aliases = aliases };
+            var parameterSets = (parameter.ParameterSets ?? []).Select(parameterSet =>
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(parameterSet.Name);
+                var setName = parameterSet.Name.Trim();
+                if (setName.Equals("__AllParameterSets", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ArgumentException(
+                        "Use an empty parameter-set list for a parameter shared by all sets.", nameof(parameters));
+                }
+                return parameterSet with { Name = setName };
+            }).ToArray();
+            if (parameterSets.Select(parameterSet => parameterSet.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Count() != parameterSets.Length)
+            {
+                throw new ArgumentException(
+                    $"Parameter '{parameterName}' declares the same parameter set more than once.",
+                    nameof(parameters));
+            }
+            return parameter with { Name = parameterName, Aliases = aliases, ParameterSets = parameterSets };
         }).ToArray();
         if (normalizedParameters.Select(parameter => parameter.Name)
             .Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalizedParameters.Length)
@@ -88,8 +107,13 @@ public sealed class EvaluationSession : ISemanticResolver
                     "Command parameter names and aliases must be unique.", nameof(parameters));
             }
         }
+        var normalizedDefaultSetName = defaultParameterSetName?.Trim();
+        if (normalizedDefaultSetName is { Length: 0 })
+        {
+            throw new ArgumentException("A default parameter-set name cannot be empty.", nameof(defaultParameterSetName));
+        }
         _commands[name] = new RuntimeCommand(
-            name, outputType ?? TypeSymbol.Any, handler, module, normalizedParameters);
+            name, outputType ?? TypeSymbol.Any, handler, module, normalizedParameters, normalizedDefaultSetName);
     }
 
     internal object? GetVariable(string name) => Variables.GetValueOrDefault(name)?.Value;
@@ -129,13 +153,19 @@ public sealed class EvaluationSession : ISemanticResolver
                 parameterNames,
                 out var convertedArguments,
                 out var boundParameters,
+                out var selectedParameterSetName,
                 out var bindingError))
             {
                 result = TrackCommandCompletion(new CommandResult([], [bindingError!]));
                 return true;
             }
             result = command.Handler(new CommandContext(
-                convertedArguments, boundParameters, pipelineInput, hasPipelineInput, CancellationToken));
+                convertedArguments,
+                boundParameters,
+                pipelineInput,
+                hasPipelineInput,
+                CancellationToken,
+                selectedParameterSetName));
             result = TrackCommandCompletion(result);
             return true;
         }
@@ -216,30 +246,34 @@ public sealed class EvaluationSession : ISemanticResolver
                 SemanticSymbolKind.Parameter,
                 function.ParameterTypes[index],
                 aliases: function.ParameterAliases[index],
-                isMandatory: function.MandatoryParameters[index])).ToArray();
+                isMandatory: function.MandatoryParameters[index],
+                parameterSets: function.ParameterSets[index])).ToArray();
             definition = new SemanticSymbolDefinition(
                 name,
                 SemanticSymbolKind.Function,
                 function.ReturnType,
                 Module: "session",
-                Parameters: parameters);
+                Parameters: parameters,
+                DefaultParameterSetName: function.DefaultParameterSetName);
             return true;
         }
         if (_commands.TryGetValue(name, out var command))
         {
-            var parameters = command.Parameters.Select(parameter => new SemanticSymbol(
+            var parameters = command.Parameters.Select((parameter, index) => new SemanticSymbol(
                 parameter.Name,
                 SemanticSymbolKind.Parameter,
                 parameter.Type,
                 position: parameter.Position >= 0 ? parameter.Position : null,
                 aliases: parameter.Aliases,
-                isMandatory: parameter.Mandatory)).ToArray();
+                isMandatory: parameter.Mandatory,
+                parameterSets: command.ParameterSets[index])).ToArray();
             definition = new SemanticSymbolDefinition(
                 command.Name,
                 SemanticSymbolKind.Command,
                 command.OutputType,
                 Module: command.Module,
-                Parameters: parameters);
+                Parameters: parameters,
+                DefaultParameterSetName: command.DefaultParameterSetName);
             return true;
         }
         if (TryResolveNativeCommand(name, out _))

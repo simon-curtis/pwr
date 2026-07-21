@@ -325,12 +325,39 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
         }
         if (reportBindingDiagnostics)
         {
-            foreach (var parameter in function.Parameters.Where(parameter =>
-                parameter.IsMandatory && !bound.Contains(parameter)))
+            var parameterSets = function.Parameters.Select(parameter => parameter.ParameterSets).ToArray();
+            var mandatoryParameters = function.Parameters.Select(parameter => parameter.IsMandatory).ToArray();
+            var supplied = function.Parameters.Select(bound.Contains).ToArray();
+            var setNames = ParameterSetResolver.GetSetNames(parameterSets, function.DefaultParameterSetName);
+            var resolution = ParameterSetResolver.Resolve(
+                setNames,
+                parameterSets,
+                mandatoryParameters,
+                supplied,
+                function.DefaultParameterSetName,
+                out var selectedSetName);
+            if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
             {
                 _diagnostics.Report(
                     syntax.Command.Span,
-                    $"Missing mandatory parameter '{parameter.Name}' for " +
+                    resolution == ParameterSetResolution.NoMatch
+                        ? $"Arguments do not match any parameter set for " +
+                            $"{(function.Kind == SemanticSymbolKind.Function ? "function" : "command")} '{function.Name}'."
+                        : $"Parameter set cannot be resolved for " +
+                            $"{(function.Kind == SemanticSymbolKind.Function ? "function" : "command")} " +
+                            $"'{function.Name}' using the specified arguments.");
+                return result;
+            }
+            for (var index = 0; index < function.Parameters.Count; index++)
+            {
+                if (!ParameterSetResolver.IsMandatory(
+                    index, selectedSetName, parameterSets, mandatoryParameters) || supplied[index])
+                {
+                    continue;
+                }
+                _diagnostics.Report(
+                    syntax.Command.Span,
+                    $"Missing mandatory parameter '{function.Parameters[index].Name}' for " +
                     $"{(function.Kind == SemanticSymbolKind.Function ? "function" : "command")} '{function.Name}'.");
             }
         }

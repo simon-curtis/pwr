@@ -71,7 +71,9 @@ internal sealed class BytecodeCompiler
                     functionCompiler._localCount,
                     declaration.Function.Type,
                     declaration.Parameters.Select(parameter => parameter.IsMandatory).ToArray(),
-                    declaration.Parameters.Select(parameter => parameter.Aliases).ToArray()));
+                    declaration.Parameters.Select(parameter => parameter.Aliases).ToArray(),
+                    declaration.Parameters.Select(parameter => parameter.ParameterSets).ToArray(),
+                    declaration.Function.DefaultParameterSetName));
             }
 
             var mainCompiler = new BytecodeCompiler(globalSlots, globals);
@@ -161,6 +163,7 @@ internal sealed class BytecodeCompiler
                 Emit(OpCode.Return);
                 return;
             case BoundParameterBlockStatement:
+            case BoundAttributeStatement:
             case BoundUsingStatement:
             case BoundFunctionDeclaration:
                 return;

@@ -5,17 +5,19 @@ using Pwr.Language.Semantics;
 namespace Pwr.Language.Runtime;
 
 /// <summary>Inputs supplied to a session command.</summary>
+/// <param name="Arguments">Values in source order, excluding parameter-name tokens.</param>
+/// <param name="BoundParameters">Values keyed by canonical parameter name, using case-insensitive lookup.</param>
+/// <param name="PipelineInput">The lazily enumerated success output from the preceding pipeline stage.</param>
+/// <param name="HasPipelineInput">Whether the command was invoked as a downstream pipeline stage.</param>
+/// <param name="CancellationToken">The evaluation session's cancellation token.</param>
+/// <param name="ParameterSetName">The selected parameter-set name, or null when no sets are declared.</param>
 public sealed record CommandContext(
-    /// <summary>Values in source order, excluding parameter-name tokens.</summary>
     IReadOnlyList<object?> Arguments,
-    /// <summary>Values keyed by canonical parameter name, using case-insensitive lookup.</summary>
     IReadOnlyDictionary<string, object?> BoundParameters,
-    /// <summary>The lazily enumerated success output from the preceding pipeline stage.</summary>
     IEnumerable<object?> PipelineInput,
-    /// <summary>Whether the command was invoked as a downstream pipeline stage.</summary>
     bool HasPipelineInput,
-    /// <summary>The evaluation session's cancellation token.</summary>
-    CancellationToken CancellationToken);
+    CancellationToken CancellationToken,
+    string? ParameterSetName = null);
 
 /// <summary>Success output, error output, and process status produced by a command.</summary>
 public sealed record CommandResult(
@@ -29,25 +31,47 @@ public sealed record CommandResult(
 /// <summary>Implements a command registered in an evaluation session.</summary>
 public delegate CommandResult CommandHandler(CommandContext context);
 
+/// <summary>Describes a registered-command parameter's membership in one parameter set.</summary>
+/// <param name="Name">The case-insensitive parameter-set name.</param>
+/// <param name="Mandatory">Whether the parameter is mandatory when this set is selected.</param>
+public sealed record CommandParameterSet(string Name, bool Mandatory = false);
+
 /// <summary>Describes a parameter accepted by a registered command.</summary>
 /// <param name="Name">The parameter name, with or without a leading dollar sign.</param>
 /// <param name="Type">The semantic and runtime conversion type. Switch parameters bind presence to true.</param>
 /// <param name="Position">A non-negative positional index, or -1 for a named-only parameter.</param>
 /// <param name="Mandatory">Whether callers must supply the parameter.</param>
 /// <param name="Aliases">Optional case-insensitive alternative names, without a leading dash.</param>
+/// <param name="ParameterSets">Optional set-specific membership and mandatory metadata. An empty list means all sets.</param>
 public sealed record CommandParameter(
     string Name,
     TypeSymbol Type,
     int Position = -1,
     bool Mandatory = false,
-    IReadOnlyList<string>? Aliases = null);
+    IReadOnlyList<string>? Aliases = null,
+    IReadOnlyList<CommandParameterSet>? ParameterSets = null);
 
 internal sealed record RuntimeCommand(
     string Name,
     TypeSymbol OutputType,
     CommandHandler Handler,
     string Module,
-    IReadOnlyList<CommandParameter> Parameters);
+    IReadOnlyList<CommandParameter> Parameters,
+    string? DefaultParameterSetName)
+{
+    public IReadOnlyList<IReadOnlyList<ParameterSetMetadata>> ParameterSets { get; } = Parameters.Select(parameter =>
+        (IReadOnlyList<ParameterSetMetadata>)parameter.ParameterSets!.Select(parameterSet =>
+            new ParameterSetMetadata(parameterSet.Name, parameterSet.Mandatory)).ToArray()).ToArray();
+
+    public IReadOnlyList<bool> MandatoryParameters { get; } =
+        Parameters.Select(parameter => parameter.Mandatory).ToArray();
+
+    public IReadOnlyList<string> ParameterSetNames { get; } = ParameterSetResolver.GetSetNames(
+        Parameters.Select(parameter =>
+            (IReadOnlyList<ParameterSetMetadata>)parameter.ParameterSets!.Select(parameterSet =>
+                new ParameterSetMetadata(parameterSet.Name, parameterSet.Mandatory)).ToArray()).ToArray(),
+        DefaultParameterSetName);
+}
 
 internal sealed record PipelineStream(IEnumerable<object?> Values);
 

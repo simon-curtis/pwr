@@ -242,6 +242,32 @@ public sealed class BoundTreeTests
     }
 
     [Test]
+    public async Task GetBoundProgram_PreservesParameterSetAndDefaultMetadata()
+    {
+        const string source = """
+            function Select-Target {
+                [CmdletBinding(DefaultParameterSetName = 'ByName')]
+                param(
+                    [Parameter(ParameterSetName = 'ByName', Mandatory = $true)][string]$Name,
+                    [Parameter(ParameterSetName = 'ById')][int]$Id)
+                return $Name
+            }
+            """;
+        using var compilation = Compilation.CreateScript(source);
+
+        var program = compilation.GetBoundProgram();
+
+        await Assert.That(program.Diagnostics).IsEmpty();
+        var function = (BoundFunctionDeclaration)program.Statements.Single();
+        await Assert.That(function.Function.DefaultParameterSetName).IsEqualTo("ByName");
+        await Assert.That(function.Parameters[0].IsMandatory).IsFalse();
+        await Assert.That(function.Parameters[0].ParameterSets)
+            .IsEquivalentTo([new ParameterSetMetadata("ByName", IsMandatory: true)]);
+        await Assert.That(function.Parameters[1].ParameterSets)
+            .IsEquivalentTo([new ParameterSetMetadata("ById")]);
+    }
+
+    [Test]
     public async Task GetBoundProgram_PreservesParameterDefaultValue()
     {
         using var compilation = Compilation.CreateScript("param([int]$Count = 42)");

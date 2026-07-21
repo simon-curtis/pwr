@@ -93,7 +93,9 @@ internal sealed class BytecodeFunction(
     int localCount,
     TypeSymbol returnType,
     IReadOnlyList<bool>? mandatoryParameters = null,
-    IReadOnlyList<IReadOnlyList<string>>? parameterAliases = null)
+    IReadOnlyList<IReadOnlyList<string>>? parameterAliases = null,
+    IReadOnlyList<IReadOnlyList<ParameterSetMetadata>>? parameterSets = null,
+    string? defaultParameterSetName = null)
 {
     public string Name { get; } = name;
     public Instruction[] Instructions { get; } = instructions;
@@ -103,6 +105,12 @@ internal sealed class BytecodeFunction(
         Enumerable.Repeat(false, parameterNames.Count).ToArray();
     public IReadOnlyList<IReadOnlyList<string>> ParameterAliases { get; } = parameterAliases ??
         Enumerable.Repeat<IReadOnlyList<string>>([], parameterNames.Count).ToArray();
+    public IReadOnlyList<IReadOnlyList<ParameterSetMetadata>> ParameterSets { get; } = parameterSets ??
+        Enumerable.Repeat<IReadOnlyList<ParameterSetMetadata>>([], parameterNames.Count).ToArray();
+    public IReadOnlyList<string> ParameterSetNames { get; } = ParameterSetResolver.GetSetNames(
+        parameterSets ?? Enumerable.Repeat<IReadOnlyList<ParameterSetMetadata>>([], parameterNames.Count).ToArray(),
+        defaultParameterSetName);
+    public string? DefaultParameterSetName { get; } = defaultParameterSetName;
     public int LocalCount { get; } = localCount;
     public TypeSymbol ReturnType { get; } = returnType;
 }

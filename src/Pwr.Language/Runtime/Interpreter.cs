@@ -366,6 +366,27 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         {
             arguments = [.. pipelineInput, .. arguments];
         }
+        var supplied = function.Parameters.Select((parameter, index) =>
+            parameterValues.ContainsKey(parameter.Name) ||
+            expression.ParameterArguments.Count == 0 && index < arguments.Length).ToArray();
+        var parameterSets = function.Parameters.Select(parameter => parameter.ParameterSets).ToArray();
+        var mandatoryParameters = function.Parameters.Select(parameter => parameter.IsMandatory).ToArray();
+        var setNames = ParameterSetResolver.GetSetNames(
+            parameterSets, function.Function.DefaultParameterSetName);
+        var resolution = ParameterSetResolver.Resolve(
+            setNames,
+            parameterSets,
+            mandatoryParameters,
+            supplied,
+            function.Function.DefaultParameterSetName,
+            out var selectedSetName);
+        if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
+        {
+            session.ReportError(resolution == ParameterSetResolution.NoMatch
+                ? $"Arguments do not match any parameter set for function '{function.Function.Name}'."
+                : $"Parameter set cannot be resolved for function '{function.Function.Name}' using the specified arguments.");
+            return null;
+        }
         var saved = new Dictionary<string, VariableState?>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < function.Parameters.Count; index++)
         {
@@ -385,7 +406,8 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
                     : expression.ParameterArguments.Count == 0 && index < arguments.Length
                         ? arguments[index]
                         : null;
-                if (!hasArgument && parameter.IsMandatory)
+                if (!hasArgument && ParameterSetResolver.IsMandatory(
+                    index, selectedSetName, parameterSets, mandatoryParameters))
                 {
                     session.ReportError(
                         $"Missing mandatory parameter '{parameter.Name}' for function '{function.Function.Name}'.");

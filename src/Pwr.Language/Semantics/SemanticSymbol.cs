@@ -26,7 +26,9 @@ public sealed class SemanticSymbol(
     IReadOnlyList<SemanticSymbol>? parameters = null,
     int? position = null,
     IReadOnlyList<string>? aliases = null,
-    bool isMandatory = false)
+    bool isMandatory = false,
+    IReadOnlyList<ParameterSetMetadata>? parameterSets = null,
+    string? defaultParameterSetName = null)
 {
     public string Name { get; } = name;
 
@@ -55,7 +57,16 @@ public sealed class SemanticSymbol(
     public IReadOnlyList<string> Aliases { get; } = aliases ?? [];
 
     public bool IsMandatory { get; } = isMandatory;
+
+    public IReadOnlyList<ParameterSetMetadata> ParameterSets { get; } = parameterSets ?? [];
+
+    public string? DefaultParameterSetName { get; } = defaultParameterSetName;
 }
+
+/// <summary>Describes one parameter's membership and mandatory state in a named parameter set.</summary>
+/// <param name="Name">The case-insensitive set name.</param>
+/// <param name="IsMandatory">Whether the parameter is mandatory when the set is selected.</param>
+public sealed record ParameterSetMetadata(string Name, bool IsMandatory = false);
 
 public sealed record SemanticSymbolDefinition(
     string Name,
@@ -67,4 +78,5 @@ public sealed record SemanticSymbolDefinition(
     string? Signature = null,
     Func<string?>? DescriptionProvider = null,
     string? DisplayKind = null,
-    IReadOnlyList<SemanticSymbol>? Parameters = null);
+    IReadOnlyList<SemanticSymbol>? Parameters = null,
+    string? DefaultParameterSetName = null);

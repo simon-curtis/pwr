@@ -155,6 +155,24 @@ and mandatory flags persist in bytecode session metadata. The language server's 
 a conservative static type-family diagnostic; it does not predict whether a
 particular string value will convert successfully at runtime.
 
+Advanced-function parameters may repeat `[Parameter()]` with distinct
+`ParameterSetName` values. A parameter with no explicit set is common to every
+declared set, while `Mandatory` on a set-specific declaration applies only when
+that set is selected. Supplied set-specific parameters intersect the compatible
+set list. A compatible `DefaultParameterSetName` takes precedence when more than
+one set remains; without a default, mandatory satisfaction may identify one set,
+otherwise binding reports ambiguity. Supplying parameters whose memberships do
+not intersect reports no match. Set choice and set-specific mandatory checks run
+before execution in semantic/bound calls and defensively in bytecode entry,
+tail-call rebinding, interpreter fallback, and persisted-session calls.
+As in `pwsh`, a default name need not also appear on a parameter declaration;
+it still defines the selected fallback set for calls containing only common
+parameters.
+Registered commands express the same membership with `CommandParameterSet` and
+an optional `defaultParameterSetName` passed to `RegisterCommand`. Their selected
+set is available to the handler as `CommandContext.ParameterSetName`; ambiguous,
+incompatible, or set-specific-mandatory failures do not invoke the handler.
+
 Function output inference includes explicit `return` expressions and ordinary
 expression statements because PowerShell writes both to the success stream.
 No output produces `void`, one common output type is retained, and conflicting

@@ -1024,6 +1024,271 @@ public sealed class CompilationTests
         await Assert.That(result.Value).IsEqualTo("exact");
     }
 
+    [Test]
+    public async Task Evaluate_UserFunctionSelectsCompatibleParameterSetsInBytecode()
+    {
+        const string source = """
+            function Select-Target {
+                [CmdletBinding(DefaultParameterSetName = 'ByName')]
+                param(
+                    [Parameter(ParameterSetName = 'ByName', Mandatory = $true)][string]$Name,
+                    [Parameter(ParameterSetName = 'ById', Mandatory = $true)][int]$Id,
+                    [Parameter()][switch]$Force)
+                if ($Name) { return $Name }
+                return $Id
+            }
+            Select-Target -Id 42 -Force
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_UserFunctionUsesDefaultSetForSetSpecificMandatoryCheck()
+    {
+        const string source = """
+            function Select-Target {
+                [CmdletBinding(DefaultParameterSetName = 'ByName')]
+                param(
+                    [Parameter(ParameterSetName = 'ByName', Mandatory = $true)][string]$Name,
+                    [Parameter(ParameterSetName = 'ById')][int]$Id,
+                    [Parameter()][switch]$Force)
+                return $Name
+            }
+            Select-Target -Force
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Succeeded).IsFalse();
+        await Assert.That(result.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("Missing mandatory parameter '$Name'", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_UserFunctionAllowsAnUndeclaredDefaultParameterSetLikePwsh()
+    {
+        const string source = """
+            function Select-Target {
+                [CmdletBinding(DefaultParameterSetName = 'Fallback')]
+                param(
+                    [Parameter(ParameterSetName = 'ByName')][string]$Name,
+                    [Parameter(ParameterSetName = 'ById')][int]$Id)
+                return 42
+            }
+            Select-Target
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_UserFunctionRejectsNoMatchAndAmbiguousParameterSets()
+    {
+        var noMatch = Compilation.CreateScript("""
+            function Select-Target {
+                param(
+                    [Parameter(ParameterSetName = 'ByName')][string]$Name,
+                    [Parameter(ParameterSetName = 'ById')][int]$Id)
+                return 'invoked'
+            }
+            Select-Target -Name alpha -Id 42
+            """).Evaluate();
+        var ambiguous = Compilation.CreateScript("""
+            function Select-Target {
+                param(
+                    [Parameter(ParameterSetName = 'ByName')][string]$Name,
+                    [Parameter(ParameterSetName = 'ById')][int]$Id,
+                    [Parameter()][switch]$Force)
+                return 'invoked'
+            }
+            Select-Target -Force
+            """).Evaluate();
+
+        await Assert.That(noMatch.Succeeded).IsFalse();
+        await Assert.That(noMatch.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("do not match any parameter set", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(ambiguous.Succeeded).IsFalse();
+        await Assert.That(ambiguous.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("Parameter set cannot be resolved", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterFallbackSelectsFunctionParameterSet()
+    {
+        const string source = """
+            function Select-Target {
+                param(
+                    [Parameter(ParameterSetName = 'ByName', Mandatory = $true)][string]$Name,
+                    [Parameter(ParameterSetName = 'ById', Mandatory = $true)][int]$Id)
+                try { return $Id } finally { $finished = $true }
+            }
+            Select-Target -Id 42
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_PersistedFunctionRetainsParameterSetMetadata()
+    {
+        var session = new EvaluationSession();
+        var declaration = Compilation.CreateScript("""
+            function Select-Target {
+                [CmdletBinding(DefaultParameterSetName = 'ByName')]
+                param(
+                    [Parameter(ParameterSetName = 'ByName', Mandatory = $true)][string]$Name,
+                    [Parameter(ParameterSetName = 'ById', Mandatory = $true)][int]$Id,
+                    [Parameter()][switch]$Force)
+                return $Id
+            }
+            """).Evaluate(session);
+
+        var selected = Compilation.CreateScript("Select-Target -Id 42").Evaluate(session);
+        var defaultMissing = Compilation.CreateScript("Select-Target -Force").Evaluate(session);
+
+        await Assert.That(declaration.Diagnostics).IsEmpty();
+        await Assert.That(selected.Diagnostics).IsEmpty();
+        await Assert.That(selected.Value).IsEqualTo(42L);
+        await Assert.That(defaultMissing.Succeeded).IsFalse();
+        await Assert.That(defaultMissing.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("Missing mandatory parameter '$Name'", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Evaluate_TailCallRebindsParameterSetArguments()
+    {
+        const string source = """
+            function Invoke-Loop {
+                param(
+                    [Parameter(ParameterSetName = 'Left')][switch]$Left,
+                    [Parameter(ParameterSetName = 'Right')][switch]$Right,
+                    [Parameter(Mandatory = $true)][int]$Remaining,
+                    [Parameter(Mandatory = $true)][int]$Total)
+                if ($Remaining -le 0) { return $Total }
+                if ($Left) {
+                    return Invoke-Loop -Right -Remaining ($Remaining - 1) -Total ($Total + 1)
+                }
+                return Invoke-Loop -Left -Remaining ($Remaining - 1) -Total ($Total + 1)
+            }
+            Invoke-Loop -Left -Remaining 10000 -Total 0
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(10000L);
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandSelectsAndExposesParameterSet()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Select-Target",
+            context => CommandResult.FromOutput(
+                $"{context.ParameterSetName}:{context.BoundParameters["$Id"]}"),
+            TypeSymbol.String,
+            parameters:
+            [
+                new CommandParameter("Name", TypeSymbol.String, ParameterSets:
+                    [new CommandParameterSet("ByName", Mandatory: true)]),
+                new CommandParameter("Id", TypeSymbol.Int, ParameterSets:
+                    [new CommandParameterSet("ById", Mandatory: true)]),
+                new CommandParameter("Force", TypeSymbol.Switch),
+            ],
+            defaultParameterSetName: "ByName");
+
+        var result = Compilation.CreateScript("Select-Target -Id 42").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("ById:42");
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandRejectsIncompatibleParameterSetsBeforeHandler()
+    {
+        var invoked = false;
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Select-Target",
+            _ =>
+            {
+                invoked = true;
+                return CommandResult.FromOutput("unexpected");
+            },
+            parameters:
+            [
+                new CommandParameter("Name", TypeSymbol.String, ParameterSets:
+                    [new CommandParameterSet("ByName")]),
+                new CommandParameter("Id", TypeSymbol.Int, ParameterSets:
+                    [new CommandParameterSet("ById")]),
+            ]);
+
+        var result = Compilation.CreateScript("Select-Target -Name alpha -Id 42").Evaluate(session);
+
+        await Assert.That(result.Succeeded).IsFalse();
+        await Assert.That(result.Diagnostics.Any(diagnostic =>
+            diagnostic.Message.Contains("do not match any parameter set", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(invoked).IsFalse();
+    }
+
+    [Test]
+    public async Task RegisterCommand_RejectsInvalidParameterSetMetadata()
+    {
+        var session = new EvaluationSession();
+        var duplicateRejected = false;
+        var defaultRejected = false;
+        try
+        {
+            session.RegisterCommand(
+                "Select-Duplicate",
+                _ => CommandResult.FromOutput(),
+                parameters:
+                [
+                    new CommandParameter("Name", TypeSymbol.String, ParameterSets:
+                    [
+                        new CommandParameterSet("ByName"),
+                        new CommandParameterSet("byname"),
+                    ]),
+                ]);
+        }
+        catch (ArgumentException)
+        {
+            duplicateRejected = true;
+        }
+        try
+        {
+            session.RegisterCommand(
+                "Select-Default",
+                _ => CommandResult.FromOutput(),
+                parameters:
+                [
+                    new CommandParameter("Name", TypeSymbol.String, ParameterSets:
+                        [new CommandParameterSet("ByName")]),
+                ],
+                defaultParameterSetName: " ");
+        }
+        catch (ArgumentException)
+        {
+            defaultRejected = true;
+        }
+
+        await Assert.That(duplicateRejected).IsTrue();
+        await Assert.That(defaultRejected).IsTrue();
+    }
+
     private enum CommandTestMode
     {
         Slow,

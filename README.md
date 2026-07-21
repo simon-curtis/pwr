@@ -87,7 +87,14 @@ binding always records the canonical name. `[Parameter(Mandatory = $true)]`
 requires an explicitly supplied positional or named value. Missing mandatory
 arguments, alias ambiguity, duplicate bindings through an alias, and conflicting
 alias declarations are diagnosed before the body runs, and the metadata remains
-available when the function is called from a later REPL submission.
+available when the function is called from a later REPL submission. Repeated
+`[Parameter(ParameterSetName = ...)]` declarations give a parameter set-specific
+membership and mandatory rule; parameters without a set belong to every set.
+Binding eliminates incompatible sets, honors
+`[CmdletBinding(DefaultParameterSetName = ...)]` when compatible, and otherwise
+uses mandatory satisfaction to select one set or reports ambiguity/no-match.
+The same selection runs for bytecode entry, allocation-free tail rebinding,
+interpreter fallback, and persisted REPL functions.
 Constructs not covered
 by this initial opcode set, including
 `switch` and `try`, temporarily use the tree interpreter. The REPL
@@ -106,7 +113,10 @@ names, aliases, and unambiguous prefixes. Parameters declared mandatory must be
 supplied before the handler can run. Switches bind to `true`; unknown, ambiguous,
 duplicate, missing-value, and excess-positional arguments are diagnosed before
 execution. Handlers receive both source-ordered arguments and a
-case-insensitive `CommandContext.BoundParameters` map. Values bound to typed
+case-insensitive `CommandContext.BoundParameters` map. A host can attach
+`CommandParameterSet` entries and a default set during registration; incompatible
+or unresolved sets prevent handler execution, and the selected name is exposed
+as `CommandContext.ParameterSetName`. Values bound to typed
 host parameters are converted before the handler runs. This slice covers
 invariant scalar conversion, PowerShell-style Boolean truthiness,
 case-insensitive enums, scalar-to-array wrapping and per-element array
