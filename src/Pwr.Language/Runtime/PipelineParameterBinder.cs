@@ -86,7 +86,9 @@ internal static class PipelineParameterBinder
                 selectedParameterSetName = null;
                 error = suppliedName is null
                     ? $"{Capitalize(ownerKind)} '{ownerName}' received too many positional arguments."
-                    : $"{Capitalize(ownerKind)} '{ownerName}' has no parameter named '{suppliedName}'.";
+                    : parameterIndex == -2
+                        ? $"Parameter name '{suppliedName}' is ambiguous for {ownerKind} '{ownerName}'."
+                        : $"{Capitalize(ownerKind)} '{ownerName}' has no parameter named '{suppliedName}'.";
                 return false;
             }
             if (supplied[parameterIndex])
@@ -507,7 +509,23 @@ internal static class PipelineParameterBinder
                 if (alias.Equals(normalized, StringComparison.OrdinalIgnoreCase)) return index;
             }
         }
-        return -1;
+        var candidate = -1;
+        for (var index = 0; index < parameters.Count; index++)
+        {
+            if (parameters[index].Name.TrimStart('$', '-').StartsWith(
+                normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                if (candidate >= 0 && candidate != index) return -2;
+                candidate = index;
+            }
+            foreach (var alias in parameters[index].Aliases)
+            {
+                if (!alias.StartsWith(normalized, StringComparison.OrdinalIgnoreCase)) continue;
+                if (candidate >= 0 && candidate != index) return -2;
+                candidate = index;
+            }
+        }
+        return candidate;
     }
 
     private static int FindPositionalParameter(

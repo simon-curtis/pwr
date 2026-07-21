@@ -10,6 +10,7 @@ internal sealed class VirtualMachine
     private readonly BytecodeProgram _program;
     private readonly EvaluationSession _session;
     private readonly VmValue[] _globals;
+    private readonly SharedGlobalState _globalState;
     private readonly List<object?> _successOutput = [];
     private readonly NumericInterpreterProgram? _numericProgram;
     private readonly int _maximumLocalCount;
@@ -21,9 +22,22 @@ internal sealed class VirtualMachine
         BytecodeProgram program,
         EvaluationSession session,
         NumericInterpreterProgram? numericProgram = null)
+        : this(program, session, numericProgram, null)
+    {
+    }
+
+    private VirtualMachine(
+        BytecodeProgram program,
+        EvaluationSession session,
+        NumericInterpreterProgram? numericProgram,
+        SharedGlobalState? globalState)
     {
         _program = program;
         _session = session;
+        if (numericProgram is null)
+        {
+            _ = NumericBytecodeInterpreter.TryCompile(program, out numericProgram);
+        }
         _numericProgram = numericProgram;
         _maximumLocalCount = program.Functions.Count == 0
             ? program.EntryPoint.LocalCount
@@ -33,44 +47,60 @@ internal sealed class VirtualMachine
             : Math.Max(
                 program.EntryPoint.Instructions.Length,
                 program.Functions.Values.Max(item => item.Instructions.Length));
-        _globals = new VmValue[program.Globals.Count];
-        for (var index = 0; index < _globals.Length; index++)
+        if (_numericProgram is not null)
         {
-            _globals[index] = VmValue.FromObject(session.GetVariable(program.Globals[index].Name));
+            _globalState = null!;
+            _globals = [];
+            return;
         }
+        _globalState = globalState ?? new SharedGlobalState(session);
+        _globals = _globalState.GetGlobals(program);
+        _globalState.Reload(program, _globals);
     }
 
     public object? Execute()
     {
         _session.RegisterFunctions(_program);
-        var numericProgram = _numericProgram;
-        if (numericProgram is null)
-        {
-            _ = NumericBytecodeInterpreter.TryCompile(_program, out numericProgram);
-        }
-        if (numericProgram is not null)
+        if (_numericProgram is not null)
         {
             return NumericBytecodeInterpreter.Execute(
-                _program, numericProgram, _session, _successOutput);
+                _program, _numericProgram, _session, _successOutput);
         }
-        var result = ExecuteFunction(_program.EntryPoint, [], [], isEntryPoint: true);
-        FlushGlobals();
+        var result = ExecuteFunction(_program, _program.EntryPoint, [], [], isEntryPoint: true);
+        _globalState.Flush(_program, _globals);
+        _globalState.Commit();
         return result.ToObject();
     }
 
     private VmValue ExecuteFunction(
+        BytecodeProgram program,
         BytecodeFunction function,
         IReadOnlyList<object?> arguments,
         IReadOnlyList<string?> parameterNames,
         bool isEntryPoint = false)
     {
-        var locals = new VmValue[_maximumLocalCount];
+        var startingProgram = program;
+        var startingGlobals = _globalState.GetGlobals(program);
+        var currentProgram = program;
+        var globals = startingGlobals;
+        var locals = new VmValue[Math.Max(_maximumLocalCount, function.LocalCount)];
         if (!BindArguments(function, locals, arguments, parameterNames)) return VmValue.Null;
         var instructions = function.Instructions;
         var stack = new VmStack(Math.Max(_maximumInstructionCount, 8));
         var result = VmValue.Null;
         var instructionPointer = 0;
         var cancellationToken = _session.CancellationToken;
+
+        VmValue Complete(VmValue value)
+        {
+            if (!ReferenceEquals(currentProgram, startingProgram))
+            {
+                _globalState.Flush(currentProgram, globals);
+                _globalState.Reload(startingProgram, startingGlobals);
+            }
+            return value;
+        }
+
         while ((uint)instructionPointer < (uint)instructions.Length)
         {
             var instruction = instructions[instructionPointer++];
@@ -80,10 +110,10 @@ internal sealed class VirtualMachine
                     stack.Push(VmValue.FromObject(instruction.Data));
                     break;
                 case OpCode.LoadGlobal:
-                    stack.Push(_globals[instruction.Operand]);
+                    stack.Push(globals[instruction.Operand]);
                     break;
                 case OpCode.StoreGlobal:
-                    _globals[instruction.Operand] = stack.Pop();
+                    globals[instruction.Operand] = stack.Pop();
                     break;
                 case OpCode.LoadLocal:
                     stack.Push(locals[instruction.Operand]);
@@ -98,7 +128,7 @@ internal sealed class VirtualMachine
                     _ = stack.Pop();
                     break;
                 case OpCode.SetResult:
-                    result = Materialize(stack.Pop());
+                    result = Materialize(stack.Pop(), currentProgram, globals);
                     if (isEntryPoint) AppendSuccessOutput(result.ToObject());
                     break;
                 case OpCode.Unary:
@@ -119,7 +149,7 @@ internal sealed class VirtualMachine
                     {
                         _session.ReportError(PowerShellValueConverter.CreateBindingError(
                             "function", function.Name, conversionSite.Name, unconverted, conversionSite.Type));
-                        return VmValue.Null;
+                        return Complete(VmValue.Null);
                     }
                     stack.Push(VmValue.FromObject(converted));
                     break;
@@ -175,15 +205,24 @@ internal sealed class VirtualMachine
                 case OpCode.Call:
                     var callSite = (CallSite)instruction.Data!;
                     var callArguments = PopArguments(ref stack, callSite.ArgumentCount);
-                    stack.Push(InvokeCall(callSite, callArguments, [], hasPipelineInput: false, preserveStream: false));
+                    stack.Push(InvokeCall(
+                        currentProgram,
+                        globals,
+                        callSite,
+                        callArguments,
+                        [],
+                        hasPipelineInput: false,
+                        preserveStream: false));
                     break;
                 case OpCode.TailCall:
                     var tailCallSite = (CallSite)instruction.Data!;
-                    if (!_program.Functions.TryGetValue(tailCallSite.Name, out var tailFunction))
+                    if (!currentProgram.Functions.TryGetValue(tailCallSite.Name, out var tailFunction))
                     {
                         throw new InvalidOperationException(
                             $"Tail-call target '{tailCallSite.Name}' is not part of the current bytecode program.");
                     }
+                    if (locals.Length < tailFunction.LocalCount) Array.Resize(ref locals, tailFunction.LocalCount);
+                    stack.EnsureCapacity(Math.Max(tailFunction.Instructions.Length, 8));
                     if (!stack.RebindTailArguments(
                         tailFunction,
                         locals,
@@ -192,10 +231,44 @@ internal sealed class VirtualMachine
                         out var bindingError))
                     {
                         _session.ReportError(bindingError!);
-                        return VmValue.Null;
+                        return Complete(VmValue.Null);
                     }
                     cancellationToken.ThrowIfCancellationRequested();
                     function = tailFunction;
+                    instructions = function.Instructions;
+                    instructionPointer = 0;
+                    break;
+                case OpCode.TailCallSession:
+                    var sessionTailSite = (CallSite)instruction.Data!;
+                    if (!_session.TryGetFunction(sessionTailSite.Name, out var sessionTailFunction))
+                    {
+                        _session.ReportError($"Function '{sessionTailSite.Name}' is no longer available.");
+                        return Complete(VmValue.Null);
+                    }
+                    if (locals.Length < sessionTailFunction.Function.LocalCount)
+                    {
+                        Array.Resize(ref locals, sessionTailFunction.Function.LocalCount);
+                    }
+                    stack.EnsureCapacity(Math.Max(sessionTailFunction.Function.Instructions.Length, 8));
+                    if (!stack.RebindTailArguments(
+                        sessionTailFunction.Function,
+                        locals,
+                        sessionTailSite.ParameterNames,
+                        sessionTailSite.ArgumentCount,
+                        out var sessionBindingError))
+                    {
+                        _session.ReportError(sessionBindingError!);
+                        return Complete(VmValue.Null);
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!ReferenceEquals(currentProgram, sessionTailFunction.Program))
+                    {
+                        _globalState.Flush(currentProgram, globals);
+                        currentProgram = sessionTailFunction.Program;
+                        globals = _globalState.GetGlobals(currentProgram);
+                        _globalState.Reload(currentProgram, globals);
+                    }
+                    function = sessionTailFunction.Function;
                     instructions = function.Instructions;
                     instructionPointer = 0;
                     break;
@@ -203,26 +276,38 @@ internal sealed class VirtualMachine
                     var streamSite = (CallSite)instruction.Data!;
                     var streamArguments = PopArguments(ref stack, streamSite.ArgumentCount);
                     stack.Push(InvokeCall(
-                        streamSite, streamArguments, [], hasPipelineInput: false, preserveStream: true));
+                        currentProgram,
+                        globals,
+                        streamSite,
+                        streamArguments,
+                        [],
+                        hasPipelineInput: false,
+                        preserveStream: true));
                     break;
                 case OpCode.PipeCall:
                     var pipelineSite = (CallSite)instruction.Data!;
                     var pipelineArguments = PopArguments(ref stack, pipelineSite.ArgumentCount);
                     var pipelineInput = EnumeratePipelineInput(stack.Pop().ToObject());
                     stack.Push(InvokeCall(
-                        pipelineSite, pipelineArguments, pipelineInput,
+                        currentProgram,
+                        globals,
+                        pipelineSite,
+                        pipelineArguments,
+                        pipelineInput,
                         hasPipelineInput: true, preserveStream: true));
                     break;
                 case OpCode.Return:
-                    return isEntryPoint ? result : stack.Pop();
+                    return Complete(isEntryPoint ? result : stack.Pop());
                 default:
                     throw new InvalidOperationException($"Unknown bytecode operation {instruction.Code}.");
             }
         }
-        return result;
+        return Complete(result);
     }
 
     private VmValue InvokeCall(
+        BytecodeProgram callingProgram,
+        VmValue[] callingGlobals,
         CallSite callSite,
         IReadOnlyList<object?> arguments,
         IEnumerable<object?> pipelineInput,
@@ -235,6 +320,8 @@ internal sealed class VirtualMachine
             if (hasPipelineInput && registered.Function.AcceptsPipelineInput)
             {
                 return VmValue.FromObject(new PipelineStream(InvokeFunctionPipeline(
+                    callingProgram,
+                    callingGlobals,
                     registered,
                     arguments,
                     callSite.ParameterNames,
@@ -244,9 +331,10 @@ internal sealed class VirtualMachine
             {
                 arguments = [.. pipelineInput, .. arguments];
             }
-            return ReferenceEquals(registered.Program, _program)
-                ? ExecuteFunction(registered.Function, arguments, callSite.ParameterNames)
-                : InvokeRegistered(registered, arguments, callSite.ParameterNames);
+            return ReferenceEquals(registered.Program, callingProgram)
+                ? ExecuteFunction(callingProgram, registered.Function, arguments, callSite.ParameterNames)
+                : InvokeRegistered(
+                    callingProgram, callingGlobals, registered, arguments, callSite.ParameterNames);
         }
         if (_session.TryInvokeCommand(
             callSite.Name,
@@ -258,13 +346,15 @@ internal sealed class VirtualMachine
         {
             if (preserveStream) return VmValue.FromObject(new PipelineStream(commandResult.Output));
             var output = CollapseOutput(commandResult.Output);
-            SynchronizeLastExitCode();
+            SynchronizeLastExitCode(callingProgram, callingGlobals);
             return VmValue.FromObject(output);
         }
         return VmValue.Null;
     }
 
     private IEnumerable<object?> InvokeFunctionPipeline(
+        BytecodeProgram callingProgram,
+        VmValue[] callingGlobals,
         SessionFunction registered,
         IReadOnlyList<object?> explicitArguments,
         IReadOnlyList<string?> explicitParameterNames,
@@ -289,9 +379,9 @@ internal sealed class VirtualMachine
                 _session.ReportError(error!);
                 continue;
             }
-            var result = ReferenceEquals(registered.Program, _program)
-                ? ExecuteFunction(registered.Function, arguments, parameterNames)
-                : InvokeRegistered(registered, arguments, parameterNames);
+            var result = ReferenceEquals(registered.Program, callingProgram)
+                ? ExecuteFunction(callingProgram, registered.Function, arguments, parameterNames)
+                : InvokeRegistered(callingProgram, callingGlobals, registered, arguments, parameterNames);
             foreach (var output in EnumeratePipelineInput(result.ToObject()))
             {
                 _session.CancellationToken.ThrowIfCancellationRequested();
@@ -300,13 +390,13 @@ internal sealed class VirtualMachine
         }
     }
 
-    private void SynchronizeLastExitCode()
+    private void SynchronizeLastExitCode(BytecodeProgram program, VmValue[] globals)
     {
-        for (var index = 0; index < _program.Globals.Count; index++)
+        for (var index = 0; index < program.Globals.Count; index++)
         {
-            if (_program.Globals[index].Name.Equals("$LASTEXITCODE", StringComparison.OrdinalIgnoreCase))
+            if (program.Globals[index].Name.Equals("$LASTEXITCODE", StringComparison.OrdinalIgnoreCase))
             {
-                _globals[index] = VmValue.FromObject(_session.GetVariable("$LASTEXITCODE"));
+                globals[index] = VmValue.FromObject(_session.GetVariable("$LASTEXITCODE"));
                 return;
             }
         }
@@ -331,27 +421,19 @@ internal sealed class VirtualMachine
     }
 
     private VmValue InvokeRegistered(
+        BytecodeProgram callingProgram,
+        VmValue[] callingGlobals,
         SessionFunction registered,
         IReadOnlyList<object?> arguments,
         IReadOnlyList<string?> parameterNames)
     {
-        var machine = new VirtualMachine(registered.Program, _session);
-        var result = machine.ExecuteFunction(registered.Function, arguments, parameterNames);
-        machine.FlushGlobals();
+        _globalState.Flush(callingProgram, callingGlobals);
+        var machine = new VirtualMachine(registered.Program, _session, null, _globalState);
+        var result = machine.ExecuteFunction(
+            registered.Program, registered.Function, arguments, parameterNames);
+        _globalState.Flush(registered.Program, machine._globals);
+        _globalState.Reload(callingProgram, callingGlobals);
         return result;
-    }
-
-    private void FlushGlobals()
-    {
-        for (var index = 0; index < _globals.Length; index++)
-        {
-            var metadata = _program.Globals[index];
-            _session.SetVariable(
-                metadata.Name,
-                _globals[index].ToObject(),
-                metadata.Type,
-                metadata.IsExplicitlyTyped);
-        }
     }
 
     private static IEnumerable<object?> EnumeratePipelineInput(object? value) => value switch
@@ -374,11 +456,11 @@ internal sealed class VirtualMachine
         };
     }
 
-    private VmValue Materialize(VmValue value)
+    private VmValue Materialize(VmValue value, BytecodeProgram program, VmValue[] globals)
     {
         if (value.ToObject() is not PipelineStream stream) return value;
         var materialized = VmValue.FromObject(CollapseOutput(stream.Values));
-        SynchronizeLastExitCode();
+        SynchronizeLastExitCode(program, globals);
         return materialized;
     }
 
@@ -396,22 +478,33 @@ internal sealed class VirtualMachine
         {
             var suppliedName = index < parameterNames.Count ? parameterNames[index] : null;
             var slot = suppliedName is null ? nextPositional++ : FindParameter(function, suppliedName);
-            if ((uint)slot < (uint)function.ParameterNames.Count)
+            if ((uint)slot >= (uint)function.ParameterNames.Count)
             {
-                if (!PowerShellValueConverter.TryConvert(
-                    arguments[index], function.ParameterTypes[slot], out var converted))
-                {
-                    _session.ReportError(PowerShellValueConverter.CreateBindingError(
-                        "function",
-                        function.Name,
-                        function.ParameterNames[slot],
-                        arguments[index],
-                        function.ParameterTypes[slot]));
-                    return false;
-                }
-                locals[slot] = VmValue.FromObject(converted);
-                supplied[slot] = true;
+                _session.ReportError(suppliedName is null
+                    ? $"Function '{function.Name}' received too many positional arguments."
+                    : slot == -2
+                        ? $"Parameter name '{suppliedName}' is ambiguous for function '{function.Name}'."
+                        : $"Function '{function.Name}' has no parameter named '{suppliedName}'.");
+                return false;
             }
+            if (supplied[slot])
+            {
+                _session.ReportError($"Parameter '{function.ParameterNames[slot]}' is specified more than once.");
+                return false;
+            }
+            if (!PowerShellValueConverter.TryConvert(
+                arguments[index], function.ParameterTypes[slot], out var converted))
+            {
+                _session.ReportError(PowerShellValueConverter.CreateBindingError(
+                    "function",
+                    function.Name,
+                    function.ParameterNames[slot],
+                    arguments[index],
+                    function.ParameterTypes[slot]));
+                return false;
+            }
+            locals[slot] = VmValue.FromObject(converted);
+            supplied[slot] = true;
         }
         for (var slot = 0; slot < function.ParameterNames.Count; slot++)
         {
@@ -488,7 +581,24 @@ internal sealed class VirtualMachine
                 if (alias.AsSpan().Equals(suppliedName, StringComparison.OrdinalIgnoreCase)) return index;
             }
         }
-        return -1;
+        var candidate = -1;
+        for (var index = 0; index < function.ParameterNames.Count; index++)
+        {
+            var canonicalName = function.ParameterNames[index].AsSpan();
+            while (canonicalName.Length != 0 && canonicalName[0] is '$' or '-') canonicalName = canonicalName[1..];
+            if (canonicalName.StartsWith(suppliedName, StringComparison.OrdinalIgnoreCase))
+            {
+                if (candidate >= 0 && candidate != index) return -2;
+                candidate = index;
+            }
+            foreach (var alias in function.ParameterAliases[index])
+            {
+                if (!alias.AsSpan().StartsWith(suppliedName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (candidate >= 0 && candidate != index) return -2;
+                candidate = index;
+            }
+        }
+        return candidate;
     }
 
     private static object?[] PopArguments(ref VmStack stack, int count)
@@ -703,9 +813,72 @@ internal sealed class VirtualMachine
         public override int GetHashCode() => HashCode.Combine(_kind, _integer, _object);
     }
 
+    private sealed class SharedGlobalState(EvaluationSession session)
+    {
+        private readonly Dictionary<BytecodeProgram, VmValue[]> _programGlobals =
+            new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, VmValue> _values = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, VariableOperand> _metadata = new(StringComparer.OrdinalIgnoreCase);
+
+        public VmValue[] GetGlobals(BytecodeProgram program)
+        {
+            if (_programGlobals.TryGetValue(program, out var globals)) return globals;
+            globals = new VmValue[program.Globals.Count];
+            for (var index = 0; index < globals.Length; index++)
+            {
+                var metadata = program.Globals[index];
+                if (!_values.TryGetValue(metadata.Name, out var value))
+                {
+                    value = VmValue.FromObject(session.GetVariable(metadata.Name));
+                    _values.Add(metadata.Name, value);
+                }
+                globals[index] = value;
+                MergeMetadata(metadata);
+            }
+            _programGlobals.Add(program, globals);
+            return globals;
+        }
+
+        public void Flush(BytecodeProgram program, VmValue[] globals)
+        {
+            for (var index = 0; index < program.Globals.Count; index++)
+            {
+                var metadata = program.Globals[index];
+                _values[metadata.Name] = globals[index];
+                MergeMetadata(metadata);
+            }
+        }
+
+        public void Reload(BytecodeProgram program, VmValue[] globals)
+        {
+            for (var index = 0; index < program.Globals.Count; index++)
+            {
+                globals[index] = _values[program.Globals[index].Name];
+            }
+        }
+
+        public void Commit()
+        {
+            foreach (var (name, value) in _values)
+            {
+                var metadata = _metadata[name];
+                session.SetVariable(name, value.ToObject(), metadata.Type, metadata.IsExplicitlyTyped);
+            }
+        }
+
+        private void MergeMetadata(VariableOperand metadata)
+        {
+            if (!_metadata.TryGetValue(metadata.Name, out var existing) || metadata.IsExplicitlyTyped ||
+                existing.Type == TypeSymbol.Any && metadata.Type != TypeSymbol.Any)
+            {
+                _metadata[metadata.Name] = metadata;
+            }
+        }
+    }
+
     private struct VmStack
     {
-        private readonly VmValue[] _values;
+        private VmValue[] _values;
         private int _count;
 
         public VmStack(int capacity)
@@ -721,6 +894,11 @@ internal sealed class VirtualMachine
         }
 
         public VmValue Peek() => _values[_count - 1];
+
+        public void EnsureCapacity(int capacity)
+        {
+            if (_values.Length < capacity) Array.Resize(ref _values, capacity);
+        }
 
         public bool RebindTailArguments(
             BytecodeFunction function,
@@ -739,23 +917,36 @@ internal sealed class VirtualMachine
             {
                 var suppliedName = index < parameterNames.Count ? parameterNames[index] : null;
                 var slot = suppliedName is null ? nextPositional++ : FindParameter(function, suppliedName);
-                if ((uint)slot < (uint)function.ParameterNames.Count)
+                if ((uint)slot >= (uint)function.ParameterNames.Count)
                 {
-                    var argument = _values[firstArgument + index];
-                    if (!argument.TryConvert(function.ParameterTypes[slot], out var converted))
-                    {
-                        _count = firstArgument;
-                        error = PowerShellValueConverter.CreateBindingError(
-                            "function",
-                            function.Name,
-                            function.ParameterNames[slot],
-                            argument.ToObject(),
-                            function.ParameterTypes[slot]);
-                        return false;
-                    }
-                    locals[slot] = converted;
-                    supplied[slot] = true;
+                    _count = firstArgument;
+                    error = suppliedName is null
+                        ? $"Function '{function.Name}' received too many positional arguments."
+                        : slot == -2
+                            ? $"Parameter name '{suppliedName}' is ambiguous for function '{function.Name}'."
+                            : $"Function '{function.Name}' has no parameter named '{suppliedName}'.";
+                    return false;
                 }
+                if (supplied[slot])
+                {
+                    _count = firstArgument;
+                    error = $"Parameter '{function.ParameterNames[slot]}' is specified more than once.";
+                    return false;
+                }
+                var argument = _values[firstArgument + index];
+                if (!argument.TryConvert(function.ParameterTypes[slot], out var converted))
+                {
+                    _count = firstArgument;
+                    error = PowerShellValueConverter.CreateBindingError(
+                        "function",
+                        function.Name,
+                        function.ParameterNames[slot],
+                        argument.ToObject(),
+                        function.ParameterTypes[slot]);
+                    return false;
+                }
+                locals[slot] = converted;
+                supplied[slot] = true;
             }
             for (var slot = 0; slot < function.ParameterNames.Count; slot++)
             {

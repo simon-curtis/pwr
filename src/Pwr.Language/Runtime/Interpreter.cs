@@ -377,7 +377,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         var explicitParameterNames = expression.ParameterArguments.Count == 0
             ? Enumerable.Repeat<string?>(null, explicitArguments.Length).ToArray()
             : expression.ParameterArguments.Select(argument =>
-                (string?)argument.Parameter.Name).ToArray();
+                argument.SuppliedName ?? argument.Parameter.Name).ToArray();
         if (!_functions.TryGetValue(expression.Name, out var function))
         {
             if (!session.TryInvokeCommand(

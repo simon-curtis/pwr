@@ -47,7 +47,10 @@ public sealed class BoundBinaryExpression(
     public BoundExpression Right { get; } = right;
 }
 
-public sealed record BoundCallArgument(SemanticSymbol Parameter, BoundExpression Value);
+public sealed record BoundCallArgument(
+    SemanticSymbol Parameter,
+    BoundExpression Value,
+    string? SuppliedName = null);
 
 public sealed class BoundCallExpression(
     SemanticSymbol? function,

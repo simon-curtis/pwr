@@ -290,11 +290,16 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
                 if (parameter.Type == TypeSymbol.Switch)
                 {
                     result.Add(new BoundCallArgument(
-                        parameter, new BoundLiteralExpression(true, TypeSymbol.Bool)));
+                        parameter,
+                        new BoundLiteralExpression(true, TypeSymbol.Bool),
+                        name.Identifier.Text));
                 }
                 else if (++index < syntax.Arguments.Count)
                 {
-                    result.Add(new BoundCallArgument(parameter, BindCommandArgument(syntax.Arguments[index])));
+                    result.Add(new BoundCallArgument(
+                        parameter,
+                        BindCommandArgument(syntax.Arguments[index]),
+                        name.Identifier.Text));
                 }
                 else if (reportBindingDiagnostics)
                 {

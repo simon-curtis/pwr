@@ -1,7 +1,8 @@
 ---
 title: Trampoline tail calls across REPL submissions
 label: wayfinder:task
-status: open
+status: closed
+assignee: codex
 blocked_by:
   - Convert typed user-function arguments
 ---

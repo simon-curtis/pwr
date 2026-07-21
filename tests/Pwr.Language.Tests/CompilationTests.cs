@@ -240,6 +240,204 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_MutualTailRecursionTrampolinesAcrossSubmissions()
+    {
+        var session = new EvaluationSession();
+        _ = Compilation.CreateScript("""
+            function Test-Odd([int]$Remaining) { return $false }
+            """).Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Test-Even([int]$Remaining) {
+                if ($Remaining -le 0) { return $true }
+                return Test-Odd -Remaining ($Remaining - 1)
+            }
+            """).Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Test-Odd([int]$Remaining) {
+                $padding1 = 1
+                $padding2 = 2
+                $padding3 = 3
+                if ($Remaining -le 0) { return $false }
+                return Test-Even -Remaining ($Remaining - 1)
+            }
+            """).Evaluate(session);
+        using var compilation = Compilation.CreateScript("Test-Even 100000");
+        var compiled = compilation.CompileBytecode(session);
+
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        var result = compiled.Script!.Evaluate(session, BytecodeExecutionMode.VirtualMachine);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+
+        await Assert.That(compiled.Succeeded).IsTrue();
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That((bool)result.Value!).IsTrue();
+        await Assert.That(allocated).IsLessThan(1_000_000L);
+    }
+
+    [Test]
+    public async Task Evaluate_CrossSubmissionTailCallUsesLatestFunctionDefinition()
+    {
+        var session = new EvaluationSession();
+        _ = Compilation.CreateScript("function Get-Version { return 'old' }").Evaluate(session);
+        _ = Compilation.CreateScript(
+            "function Invoke-Version { return Get-Version }").Evaluate(session);
+        using var compilation = Compilation.CreateScript("Invoke-Version");
+        var compiled = compilation.CompileBytecode(session);
+
+        _ = Compilation.CreateScript("function Get-Version { return 'new' }").Evaluate(session);
+        var result = compiled.Script!.Evaluate(session, BytecodeExecutionMode.VirtualMachine);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("new");
+    }
+
+    [Test]
+    public async Task Evaluate_CrossSubmissionTailCallRebindsLatestSignature()
+    {
+        var invoked = false;
+        var session = new EvaluationSession();
+        session.RegisterCommand("Mark-Invoked", _ =>
+        {
+            invoked = true;
+            return CommandResult.FromOutput();
+        });
+        _ = Compilation.CreateScript(
+            "function Get-Target([string]$Old) { return $Old }").Evaluate(session);
+        _ = Compilation.CreateScript(
+            "function Invoke-Target([string]$Value) { return Get-Target -Old $Value }").Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Get-Target([string]$New) {
+                Mark-Invoked
+                return $New
+            }
+            """).Evaluate(session);
+
+        var result = Compilation.CreateScript("Invoke-Target value").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.ErrorOutput.Single()).Contains("has no parameter named '-Old'");
+        await Assert.That(invoked).IsFalse();
+    }
+
+    [Test]
+    public async Task Evaluate_CrossSubmissionTailCallPreservesSuppliedAliasAcrossRedefinition()
+    {
+        var session = new EvaluationSession();
+        _ = Compilation.CreateScript("""
+            function Get-Target { param([Alias('v')][string]$Old) return $Old }
+            """).Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Invoke-Target([string]$Value) { return Get-Target -v $Value }
+            """).Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Get-Target { param([Alias('v')][string]$New) return $New }
+            """).Evaluate(session);
+
+        var result = Compilation.CreateScript("Invoke-Target latest").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("latest");
+    }
+
+    [Test]
+    public async Task Evaluate_CrossSubmissionTailCallSharesCurrentGlobals()
+    {
+        var session = new EvaluationSession();
+        _ = Compilation.CreateScript("$Shared = 1").Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Add-Shared([int]$Value) { return $Shared + $Value }
+            """).Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Invoke-Shared([int]$Value) { return Add-Shared -Value $Value }
+            """).Evaluate(session);
+
+        var result = Compilation.CreateScript("$Shared = 40; Invoke-Shared 2").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_CrossSubmissionTailCallPreservesBindingSequence()
+    {
+        var session = new EvaluationSession();
+        _ = Compilation.CreateScript("""
+            function Add-Value(
+                [ValidateRange(1, 5)][int]$Value,
+                [int]$Increment = 1) { return $Value + $Increment }
+            """).Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Invoke-Value([string]$Value) { return Add-Value -Value $Value }
+            """).Evaluate(session);
+
+        var valid = Compilation.CreateScript("Invoke-Value '04'").Evaluate(session);
+        var invalid = Compilation.CreateScript("Invoke-Value '9'").Evaluate(session);
+
+        await Assert.That(valid.Diagnostics).IsEmpty();
+        await Assert.That(valid.Value).IsEqualTo(5L);
+        await Assert.That(invalid.Value).IsNull();
+        await Assert.That(invalid.ErrorOutput.Single()).Contains("ValidateRange");
+    }
+
+    [Test]
+    public async Task Evaluate_NonTailCrossSubmissionCallsRetainOrdinaryFrames()
+    {
+        var session = new EvaluationSession();
+        _ = Compilation.CreateScript("function Add-Odd([int]$Remaining) { return 0 }").Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Add-Even([int]$Remaining) {
+                if ($Remaining -le 0) { return 0 }
+                return (Add-Odd -Remaining ($Remaining - 1)) + 1
+            }
+            """).Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Add-Odd([int]$Remaining) {
+                if ($Remaining -le 0) { return 0 }
+                return (Add-Even -Remaining ($Remaining - 1)) + 1
+            }
+            """).Evaluate(session);
+
+        var result = Compilation.CreateScript("Add-Even 100").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(100L);
+    }
+
+    [Test]
+    public async Task Evaluate_CrossSubmissionTailTransitionObservesCancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var session = new EvaluationSession { CancellationToken = cancellation.Token };
+        session.RegisterCommand("Stop-Run", _ =>
+        {
+            cancellation.Cancel();
+            return CommandResult.FromOutput(0L);
+        }, TypeSymbol.Int);
+        _ = Compilation.CreateScript(
+            "function Get-Target([int]$Value) { return $Value }").Evaluate(session);
+        _ = Compilation.CreateScript("""
+            function Invoke-Target {
+                $value = Stop-Run
+                return Get-Target -Value $value
+            }
+            """).Evaluate(session);
+        var wasCanceled = false;
+
+        try
+        {
+            _ = Compilation.CreateScript("Invoke-Target").Evaluate(session);
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        await Assert.That(wasCanceled).IsTrue();
+    }
+
+    [Test]
     public async Task Evaluate_TailCallTransitionObservesCancellation()
     {
         using var cancellation = new CancellationTokenSource();

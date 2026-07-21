@@ -171,9 +171,9 @@ internal sealed class BytecodeCompiler
                 CurrentLoop(continueStatement.Label).ContinueJumps.Add(Emit(OpCode.Jump));
                 return;
             case BoundReturnStatement returnStatement:
-                if (returnStatement.Expression is BoundCallExpression call && IsTailCall(call))
+                if (returnStatement.Expression is BoundCallExpression call && GetTailCallKind(call) is { } tailCall)
                 {
-                    CompileCall(call, tailCall: true);
+                    CompileCall(call, tailCall: tailCall);
                     return;
                 }
                 if (returnStatement.Expression is null) Emit(OpCode.PushConstant, data: null);
@@ -382,15 +382,16 @@ internal sealed class BytecodeCompiler
         }
     }
 
-    private bool IsTailCall(BoundCallExpression call) =>
-        _functionSymbol is not null &&
-        call.Function is not null &&
-        _tailCallableFunctions.Contains(call.Function);
+    private OpCode? GetTailCallKind(BoundCallExpression call)
+    {
+        if (_functionSymbol is null || call.Function?.Kind != SemanticSymbolKind.Function) return null;
+        return _tailCallableFunctions.Contains(call.Function) ? OpCode.TailCall : OpCode.TailCallSession;
+    }
 
     private void CompileCall(
         BoundCallExpression call,
         bool preserveStream = false,
-        bool tailCall = false)
+        OpCode? tailCall = null)
     {
         var arguments = call.ParameterArguments.Count == 0
             ? call.Arguments
@@ -398,8 +399,9 @@ internal sealed class BytecodeCompiler
         foreach (var argument in arguments) CompileExpression(argument);
         var names = call.ParameterArguments.Count == 0
             ? Enumerable.Repeat<string?>(null, arguments.Count).ToArray()
-            : call.ParameterArguments.Select(argument => (string?)argument.Parameter.Name).ToArray();
-        Emit(tailCall ? OpCode.TailCall : preserveStream ? OpCode.CallStream : OpCode.Call,
+            : call.ParameterArguments.Select(argument =>
+                argument.SuppliedName ?? argument.Parameter.Name).ToArray();
+        Emit(tailCall ?? (preserveStream ? OpCode.CallStream : OpCode.Call),
             data: new CallSite(call.Name, arguments.Count, names));
     }
 
@@ -431,7 +433,8 @@ internal sealed class BytecodeCompiler
             foreach (var argument in arguments) CompileExpression(argument);
             var names = call.ParameterArguments.Count == 0
                 ? Enumerable.Repeat<string?>(null, arguments.Count).ToArray()
-                : call.ParameterArguments.Select(argument => (string?)argument.Parameter.Name).ToArray();
+                : call.ParameterArguments.Select(argument =>
+                    argument.SuppliedName ?? argument.Parameter.Name).ToArray();
             Emit(OpCode.PipeCall, data: new CallSite(call.Name, arguments.Count, names));
         }
     }

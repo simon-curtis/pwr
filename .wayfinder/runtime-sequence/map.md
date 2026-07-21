@@ -33,6 +33,7 @@ security, documentation, and performance gates.
 - [Resolve PowerShell parameter sets](tickets/03-parameter-sets.md) — Default precedence, membership intersection, set-specific mandatory checks, and ambiguity/no-match behavior now agree across functions, REPL persistence, tail rebinding, fallback, and host commands.
 - [Bind command parameters from pipeline input](tickets/04-pipeline-binding.md) — Four-phase by-value/property binding now runs lazily per record with conversion, aliases, parameter sets, cancellation, and separate errors across functions and host commands.
 - [Apply default values and validation attributes](tickets/05-defaults-validation.md) — Ordered defaults and seven declarative validations now share conversion-first binding across bytecode, fallback, tail calls, persisted functions, pipelines, and host commands.
+- [Trampoline tail calls across REPL submissions](tickets/06-cross-submission-tail-calls.md) — Session-resolved tail calls now reuse one VM loop across programs while honoring redefinitions, shared globals, current binding metadata, cancellation, and bounded frame growth.
 
 ## Not yet specified
 

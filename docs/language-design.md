@@ -58,10 +58,20 @@ positional or named arguments directly from its value stack, switches to the
 target function's instruction body and jumps to its entry without allocating
 another call frame. A frame reserves the largest same-program local and operand
 capacity, allowing direct and mutual tail recursion across different layouts.
-Non-tail calls and tail-position calls to functions from earlier submissions
-retain normal independent frames. A session is also an environment resolver,
-so later REPL compilations can bind calls to functions declared by earlier
-submissions.
+Tail-position calls resolved through the session lower separately from direct
+same-program tail calls. At execution the session form resolves the function by
+name again, so a later definition and its latest parameter layout are
+authoritative. Named call sites retain the spelling the caller supplied rather
+than freezing the old canonical parameter name, allowing aliases and unique
+prefixes to bind against a replacement definition. The VM can then switch
+programs in the same loop, resizing its
+local and operand buffers only when it first encounters a larger function.
+Per-program global-slot arrays synchronize through one shared name-based store
+at transitions and commit once at the outer evaluation boundary, preserving
+current global values without per-transition allocations. Cancellation is
+checked at every transition. Non-tail calls retain normal independent frames,
+including across programs. A session is also an environment resolver, so later
+REPL compilations can bind calls to functions declared by earlier submissions.
 
 The session owns command dispatch. It resolves compiled functions,
 host-registered intrinsic commands, and native executables on `PATH`. A command

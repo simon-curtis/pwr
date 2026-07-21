@@ -75,8 +75,16 @@ submissions. A same-program function call used as the complete value of
 arguments replace the current local frame and execution jumps to the target
 function without CLR stack growth or a per-call argument allocation. This
 supports both direct and mutual tail recursion, including functions with
-different parameter and local layouts. Calls nested inside another expression
-and calls to functions from earlier submissions remain ordinary calls.
+different parameter and local layouts. A tail-position call resolved from an
+earlier REPL submission uses a session-tail instruction: it resolves the target
+again at execution so redefinitions win—including rebinding the caller's
+original parameter spelling—then switches bytecode program without
+growing the CLR stack. The trampoline caches per-program global layouts and
+grows its local and operand buffers only when a larger target is first seen, so
+mutual recursion can alternate across submissions with allocation bounded by
+the programs rather than recursion depth. Globals are synchronized at program
+boundaries. Calls nested inside another expression remain ordinary independent
+frames.
 Typed user-function arguments pass through the same runtime converter used by
 registered commands before a function body or tail-call target executes. This
 applies to ordinary bytecode frames, interpreter fallback, tail-frame rebinding,
