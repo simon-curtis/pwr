@@ -161,6 +161,9 @@ internal sealed class BytecodeCompiler
             case BoundForEachStatement loop:
                 CompileForEach(loop, null);
                 return;
+            case BoundSwitchStatement switchStatement:
+                CompileSwitch(switchStatement, null);
+                return;
             case BoundLabeledStatement labeled:
                 CompileLabeled(labeled);
                 return;
@@ -277,6 +280,7 @@ internal sealed class BytecodeCompiler
         Emit(OpCode.GetEnumerator);
         Emit(OpCode.StoreLocal, enumeratorSlot);
         var moveNext = _instructions.Count;
+        Emit(OpCode.CheckCancellation);
         Emit(OpCode.LoadLocal, enumeratorSlot);
         Emit(OpCode.EnumeratorMoveNext);
         var exit = Emit(OpCode.JumpIfFalse);
@@ -292,6 +296,68 @@ internal sealed class BytecodeCompiler
         PopLoop(context, end);
     }
 
+    private void CompileSwitch(BoundSwitchStatement statement, string? label)
+    {
+        if (!SwitchMatcher.TryGetOptions(statement.Parameters, out var options, out var unsupportedParameter))
+        {
+            throw Unsupported(statement, $"switch parameter '{unsupportedParameter}'");
+        }
+        if (statement.Clauses.Any(clause => clause.Label is BoundScriptBlockExpression))
+        {
+            throw Unsupported(statement, "switch predicate scriptblocks");
+        }
+
+        var currentItemSlot = _localCount++;
+        _locals.Add(statement.CurrentItem, currentItemSlot);
+        var enumeratorSlot = _localCount++;
+        var matchedSlot = _localCount++;
+        CompileExpression(statement.Condition);
+        Emit(OpCode.GetSwitchEnumerator);
+        Emit(OpCode.StoreLocal, enumeratorSlot);
+
+        var moveNext = _instructions.Count;
+        Emit(OpCode.CheckCancellation);
+        Emit(OpCode.LoadLocal, enumeratorSlot);
+        Emit(OpCode.EnumeratorMoveNext);
+        var exit = Emit(OpCode.JumpIfFalse);
+        Emit(OpCode.LoadLocal, enumeratorSlot);
+        Emit(OpCode.EnumeratorCurrent);
+        Emit(OpCode.StoreLocal, currentItemSlot);
+        Emit(OpCode.PushConstant, data: false);
+        Emit(OpCode.StoreLocal, matchedSlot);
+
+        var context = PushLoop(label);
+        foreach (var clause in statement.Clauses)
+        {
+            Emit(OpCode.LoadLocal, currentItemSlot);
+            CompileExpression(clause.Label!);
+            Emit(OpCode.SwitchMatch, data: options);
+            var nextClause = Emit(OpCode.JumpIfFalse);
+            Emit(OpCode.PushConstant, data: true);
+            Emit(OpCode.StoreLocal, matchedSlot);
+            CompileStatement(clause.Body);
+            Patch(nextClause, _instructions.Count);
+        }
+        if (statement.DefaultBody is not null)
+        {
+            Emit(OpCode.LoadLocal, matchedSlot);
+            var useDefault = Emit(OpCode.JumpIfFalse);
+            var skipDefault = Emit(OpCode.Jump);
+            Patch(useDefault, _instructions.Count);
+            CompileStatement(statement.DefaultBody);
+            Patch(skipDefault, _instructions.Count);
+        }
+
+        var nextInput = _instructions.Count;
+        PatchContinues(context, nextInput);
+        Emit(OpCode.Jump, moveNext);
+        var dispose = _instructions.Count;
+        Patch(exit, dispose);
+        PopLoop(context, dispose);
+        Emit(OpCode.LoadLocal, enumeratorSlot);
+        Emit(OpCode.DisposeEnumerator);
+    }
+
     private void CompileLabeled(BoundLabeledStatement statement)
     {
         switch (statement.Statement)
@@ -300,6 +366,7 @@ internal sealed class BytecodeCompiler
             case BoundForStatement loop: CompileFor(loop, statement.Label); break;
             case BoundDoStatement loop: CompileDo(loop, statement.Label); break;
             case BoundForEachStatement loop: CompileForEach(loop, statement.Label); break;
+            case BoundSwitchStatement switchStatement: CompileSwitch(switchStatement, statement.Label); break;
             default: throw Unsupported(statement, "labels on non-loop statements");
         }
     }

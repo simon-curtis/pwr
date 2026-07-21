@@ -280,6 +280,18 @@ function parameters, and script parameter blocks remain explicit in the bound
 tree. Missing delimiters retain these nodes and their children, giving
 syntax-driven linter rules a stable surface.
 
+Bytecode lowering treats `switch` as a cancellable input loop. Strings and null
+are single inputs; other enumerables are processed item by item. Exact,
+wildcard, and regular-expression modes accept PowerShell's unique modifier
+prefixes and optional case sensitivity, with bounded regex evaluation. Every
+matching clause runs in source order, while `default` runs once for each input
+that matched no clause. A hidden matched flag and scoped local for
+`$_`/`$PSItem` preserve nested-switch behavior without overwriting an outer
+value. `continue` advances to the next input, `break` disposes the enumerator
+and exits the switch, and labels can target either the switch or an enclosing
+loop. Predicate scriptblock clauses use the interpreter fallback, which shares
+the same collection, output, automatic-variable, and control-flow rules.
+
 Script attributes such as `[CmdletBinding()]` and parameter attributes such as
 `[Parameter()]` and validation annotations are distinct from type constraints.
 Attribute names and argument expressions remain directly queryable, while a

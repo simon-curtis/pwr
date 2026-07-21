@@ -114,8 +114,11 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
             .Select(clause => new BoundSwitchClause(BindExpression(clause.Label!), BindBlock(clause.Body)))
             .ToArray();
         var defaultBody = syntax.Clauses.FirstOrDefault(clause => clause.DefaultKeyword is not null)?.Body;
+        var currentItem = semanticModel.GetSymbolInfo(syntax).Symbol ??
+            new SemanticSymbol("$_", SemanticSymbolKind.Variable, TypeSymbol.Any);
         return new BoundSwitchStatement(
-            BindExpression(syntax.Condition), syntax.Parameters.Select(parameter => parameter.Text).ToArray(),
+            BindExpression(syntax.Condition), currentItem,
+            syntax.Parameters.Select(parameter => parameter.Text).ToArray(),
             clauses, defaultBody is null ? null : BindBlock(defaultBody));
     }
 

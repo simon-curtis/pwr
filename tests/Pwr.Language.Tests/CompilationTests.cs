@@ -1871,6 +1871,204 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_SwitchRunsEveryMatchingClauseInBytecode()
+    {
+        const string source = """
+            switch ('a') {
+                'a' { 'one' }
+                'A' { 'two' }
+                default { 'default' }
+            }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"one", "two"]);
+    }
+
+    [Test]
+    public async Task Evaluate_SwitchProcessesCollectionsAndDefaultsPerItem()
+    {
+        const string source = """
+            switch (@('a', 'x', 'b')) {
+                'a' { 'A' }
+                'b' { 'B' }
+                default { $_ }
+            }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"A", "x", "B"]);
+    }
+
+    [Test]
+    public async Task Evaluate_SwitchSupportsExactRegexWildcardAndCaseSensitivity()
+    {
+        const string source = """
+            switch -Exact ('A') { 'a' { 'exact' } }
+            switch -c ('A') { 'a' { 'wrong' } 'A' { 'case' } }
+            switch -w ('abc') { 'a*' { 'star' } '?bc' { 'question' } }
+            switch -r ('abc') { '^a' { 'start' } 'c$' { 'end' } }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo(
+            [(object?)"exact", "case", "star", "question", "start", "end"]);
+    }
+
+    [Test]
+    public async Task Evaluate_SwitchBreakAndContinueControlCurrentInputSequence()
+    {
+        const string source = """
+            switch (@('a', 'b')) {
+                'a' { 'A1'; continue; 'A2' }
+                'b' { 'B' }
+                default { 'D' }
+            }
+            switch (@('a', 'b')) {
+                'a' { 'C'; break }
+                'b' { 'wrong' }
+            }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"A1", "B", "C"]);
+    }
+
+    [Test]
+    public async Task Evaluate_LabeledSwitchAndOuterLoopTargetsPatchCorrectly()
+    {
+        const string source = """
+            :scan switch (@(1, 2, 3)) {
+                1 { 'one'; continue scan }
+                2 { 'two'; break scan }
+                3 { 'wrong' }
+            }
+            :outer for ($i = 0; $i -lt 3; $i++) {
+                switch ($i) {
+                    1 { continue outer }
+                    default { $i }
+                }
+                9
+            }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo(
+            [(object?)"one", "two", 0L, 9L, 2L, 9L]);
+    }
+
+    [Test]
+    public async Task Evaluate_SwitchCurrentItemIsScopedAndNestsCorrectly()
+    {
+        const string source = """
+            $_ = 'before'
+            switch ('outer') {
+                default {
+                    switch ('inner') { default { $PSItem } }
+                    $_
+                }
+            }
+            $_
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Output).IsEquivalentTo([(object?)"inner", "outer", "before"]);
+    }
+
+    [Test]
+    public async Task Evaluate_SwitchPredicateScriptblockUsesInterpreterFallback()
+    {
+        const string source = """
+            switch (@('a', 'b')) {
+                { $_ -eq 'b' } { 'match' }
+                default { $_ }
+            }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)"a", "match"]);
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterSwitchPreservesOutputBeforeBreakAndLabeledContinue()
+    {
+        const string source = """
+            :scan switch (@(1, 2, 3)) {
+                { $_ -eq 1 } { 'one'; continue scan; 'wrong' }
+                { $_ -eq 2 } { 'two'; break scan }
+                default { $_ }
+            }
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)"one", "two"]);
+    }
+
+    [Test]
+    public async Task Evaluate_ReturnInsideSwitchExitsBytecodeFunction()
+    {
+        const string source = """
+            function Get-Kind([int]$Value) {
+                switch ($Value) {
+                    1 { return 'one' }
+                    default { return 'other' }
+                }
+            }
+            Get-Kind 1
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That(result.Value).IsEqualTo("one");
+    }
+
+    [Test]
+    public async Task Evaluate_SwitchChecksCancellationBeforeFirstInput()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var session = new EvaluationSession { CancellationToken = cancellation.Token };
+        var wasCanceled = false;
+
+        try
+        {
+            _ = Compilation.CreateScript("switch (@(1, 2, 3)) { default { $_ } }").Evaluate(session);
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        await Assert.That(wasCanceled).IsTrue();
+    }
+
+    [Test]
     public async Task Evaluate_TypedCatchAndRegexSwitch_UseBoundMetadata()
     {
         const string source = """

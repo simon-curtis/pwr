@@ -34,6 +34,7 @@ security, documentation, and performance gates.
 - [Bind command parameters from pipeline input](tickets/04-pipeline-binding.md) — Four-phase by-value/property binding now runs lazily per record with conversion, aliases, parameter sets, cancellation, and separate errors across functions and host commands.
 - [Apply default values and validation attributes](tickets/05-defaults-validation.md) — Ordered defaults and seven declarative validations now share conversion-first binding across bytecode, fallback, tail calls, persisted functions, pipelines, and host commands.
 - [Trampoline tail calls across REPL submissions](tickets/06-cross-submission-tail-calls.md) — Session-resolved tail calls now reuse one VM loop across programs while honoring redefinitions, shared globals, current binding metadata, cancellation, and bounded frame growth.
+- [Lower switch statements to bytecode](tickets/07-switch-bytecode.md) — Collection-aware exact, wildcard, and regex switches now lower with multi-match and per-item default behavior, scoped automatic items, labels, break/continue, cancellation, and predicate fallback.
 
 ## Not yet specified
 

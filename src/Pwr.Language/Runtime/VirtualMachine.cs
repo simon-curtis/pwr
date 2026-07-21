@@ -185,12 +185,27 @@ internal sealed class VirtualMachine
                 case OpCode.GetEnumerator:
                     stack.Push(VmValue.FromObject((stack.Pop().ToObject() as IEnumerable)?.GetEnumerator()));
                     break;
+                case OpCode.GetSwitchEnumerator:
+                    stack.Push(VmValue.FromObject(SwitchMatcher.GetInputEnumerator(stack.Pop().ToObject())));
+                    break;
                 case OpCode.EnumeratorMoveNext:
                     stack.Push(VmValue.FromBoolean(
                         stack.Pop().ToObject() is IEnumerator enumerator && enumerator.MoveNext()));
                     break;
                 case OpCode.EnumeratorCurrent:
                     stack.Push(VmValue.FromObject((stack.Pop().ToObject() as IEnumerator)?.Current));
+                    break;
+                case OpCode.DisposeEnumerator:
+                    (stack.Pop().ToObject() as IDisposable)?.Dispose();
+                    break;
+                case OpCode.SwitchMatch:
+                    var switchLabel = stack.Pop().ToObject();
+                    var switchValue = stack.Pop().ToObject();
+                    stack.Push(VmValue.FromBoolean(SwitchMatcher.IsMatch(
+                        switchValue, switchLabel, (SwitchMatchOptions)instruction.Data!)));
+                    break;
+                case OpCode.CheckCancellation:
+                    cancellationToken.ThrowIfCancellationRequested();
                     break;
                 case OpCode.Jump:
                     if (instruction.Operand < instructionPointer && cancellationToken.CanBeCanceled)

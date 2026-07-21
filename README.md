@@ -122,9 +122,11 @@ share this ordering. PWR executes `ValidateNotNull`,
 `ValidateLength`, and `ValidateCount`; validation failures write one binding
 error and never enter the function body. Regular-expression validation uses a
 bounded match timeout.
-Constructs not covered
-by this initial opcode set, including
-`switch` and `try`, temporarily use the tree interpreter. The REPL
+Exact, wildcard, and regular-expression `switch` statements lower to bytecode,
+including case sensitivity, collection input, per-item defaults, all matching
+clauses, scoped `$_`/`$PSItem`, labels, and switch-local `break`/`continue`.
+Predicate scriptblock clauses intentionally retain the tree-interpreter path.
+`try`/`catch`/`finally` also temporarily uses that fallback. The REPL
 buffers parser-incomplete input and displays a continuation prompt for
 multi-line submissions.
 

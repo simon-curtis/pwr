@@ -1,3 +1,4 @@
+using System.Collections;
 using Pwr.Language.Binding;
 using Pwr.Language.Semantics;
 using Pwr.Language.Syntax;
@@ -100,7 +101,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             case BoundDoStatement loop:
                 return EvaluateDo(loop, null);
             case BoundSwitchStatement switchStatement:
-                return EvaluateSwitch(switchStatement);
+                return EvaluateSwitch(switchStatement, null);
             case BoundTryStatement tryStatement:
                 return EvaluateTry(tryStatement);
             case BoundThrowStatement throwStatement:
@@ -237,6 +238,7 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         BoundDoStatement loop => EvaluateDo(loop, labeled.Label),
         BoundWhileStatement loop => EvaluateWhile(loop, labeled.Label),
         BoundForEachStatement loop => EvaluateForEach(loop, labeled.Label),
+        BoundSwitchStatement switchStatement => EvaluateSwitch(switchStatement, labeled.Label),
         _ => EvaluateLabeledStatement(labeled),
     };
 
@@ -246,46 +248,75 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         catch (BreakSignal signal) when (MatchesLabel(signal.Label, labeled.Label)) { return null; }
     }
 
-    private object? EvaluateSwitch(BoundSwitchStatement statement)
+    private object? EvaluateSwitch(BoundSwitchStatement statement, string? label)
     {
-        var value = EvaluateExpression(statement.Condition);
-        foreach (var clause in statement.Clauses)
+        if (!SwitchMatcher.TryGetOptions(statement.Parameters, out var options, out var unsupportedParameter))
         {
-            if (SwitchMatches(statement, value, EvaluateExpression(clause.Label!)))
+            throw new InvalidOperationException($"Switch parameter '{unsupportedParameter}' is not supported.");
+        }
+        var output = new List<object?>();
+        var saved = session.Variables.GetValueOrDefault(statement.CurrentItem.Name);
+        try
+        {
+            var input = SwitchMatcher.GetInputEnumerator(EvaluateExpression(statement.Condition));
+            using var inputLifetime = input as IDisposable;
+            while (input.MoveNext())
             {
-                return EvaluateSwitchBody(clause.Body);
+                session.CancellationToken.ThrowIfCancellationRequested();
+                session.Variables[statement.CurrentItem.Name] = new(TypeSymbol.Any, false, input.Current);
+                var matched = false;
+                try
+                {
+                    foreach (var clause in statement.Clauses)
+                    {
+                        if (!SwitchMatcher.IsMatch(input.Current, EvaluateExpression(clause.Label!), options))
+                        {
+                            continue;
+                        }
+                        matched = true;
+                        EvaluateSwitchBody(clause.Body, output);
+                    }
+                    if (!matched && statement.DefaultBody is not null)
+                    {
+                        EvaluateSwitchBody(statement.DefaultBody, output);
+                    }
+                }
+                catch (ContinueSignal signal) when (MatchesLabel(signal.Label, label))
+                {
+                    continue;
+                }
+                catch (BreakSignal signal) when (MatchesLabel(signal.Label, label))
+                {
+                    break;
+                }
             }
         }
-        return statement.DefaultBody is null ? null : EvaluateSwitchBody(statement.DefaultBody);
+        finally
+        {
+            if (saved is null) session.Variables.Remove(statement.CurrentItem.Name);
+            else session.Variables[statement.CurrentItem.Name] = saved;
+        }
+        return CollapseOutput(output);
     }
 
-    private object? EvaluateSwitchBody(BoundBlockStatement body)
+    private void EvaluateSwitchBody(BoundBlockStatement body, List<object?> output)
     {
-        try { return EvaluateStatement(body); }
-        catch (BreakSignal signal) when (signal.Label is null) { return null; }
+        foreach (var child in body.Statements)
+        {
+            var value = EvaluateStatement(child);
+            if (child is not (BoundVariableDeclaration or BoundAssignmentStatement or
+                BoundFunctionDeclaration or BoundBreakStatement or BoundContinueStatement))
+            {
+                AppendSwitchOutput(output, value);
+            }
+        }
     }
 
-    private static bool SwitchMatches(BoundSwitchStatement statement, object? value, object? label)
+    private static void AppendSwitchOutput(List<object?> output, object? value)
     {
-        var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-        var pattern = Convert.ToString(label, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-        var caseSensitive = statement.Parameters.Any(parameter =>
-            parameter.Equals("-CaseSensitive", StringComparison.OrdinalIgnoreCase));
-        var options = caseSensitive
-            ? System.Text.RegularExpressions.RegexOptions.None
-            : System.Text.RegularExpressions.RegexOptions.IgnoreCase;
-        if (statement.Parameters.Any(parameter => parameter.Equals("-Regex", StringComparison.OrdinalIgnoreCase)))
-        {
-            return System.Text.RegularExpressions.Regex.IsMatch(text, pattern, options);
-        }
-        if (statement.Parameters.Any(parameter => parameter.Equals("-Wildcard", StringComparison.OrdinalIgnoreCase)))
-        {
-            var regex = $"^{System.Text.RegularExpressions.Regex.Escape(pattern).Replace("\\*", ".*", StringComparison.Ordinal).Replace("\\?", ".", StringComparison.Ordinal)}$";
-            return System.Text.RegularExpressions.Regex.IsMatch(text, regex, options);
-        }
-        return string.Equals(text, pattern, caseSensitive
-            ? StringComparison.Ordinal
-            : StringComparison.OrdinalIgnoreCase);
+        if (value is null) return;
+        if (value is string || value is not IEnumerable enumerable) output.Add(value);
+        else output.AddRange(enumerable.Cast<object?>());
     }
 
     private object? EvaluateTry(BoundTryStatement statement)

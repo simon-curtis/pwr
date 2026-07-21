@@ -89,11 +89,13 @@ public sealed class BoundDoStatement(BoundBlockStatement body, BoundExpression c
 public sealed record BoundSwitchClause(BoundExpression? Label, BoundBlockStatement Body);
 
 public sealed class BoundSwitchStatement(
-    BoundExpression condition, IReadOnlyList<string> parameters, IReadOnlyList<BoundSwitchClause> clauses,
+    BoundExpression condition, SemanticSymbol currentItem,
+    IReadOnlyList<string> parameters, IReadOnlyList<BoundSwitchClause> clauses,
     BoundBlockStatement? defaultBody) : BoundStatement
 {
     public override BoundKind Kind => BoundKind.SwitchStatement;
     public BoundExpression Condition { get; } = condition;
+    public SemanticSymbol CurrentItem { get; } = currentItem;
     public IReadOnlyList<string> Parameters { get; } = parameters;
     public IReadOnlyList<BoundSwitchClause> Clauses { get; } = clauses;
     public BoundBlockStatement? DefaultBody { get; } = defaultBody;

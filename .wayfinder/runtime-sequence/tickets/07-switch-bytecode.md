@@ -1,7 +1,8 @@
 ---
 title: Lower switch statements to bytecode
 label: wayfinder:task
-status: open
+status: closed
+assignee: codex
 blocked_by:
   - Apply default values and validation attributes
 ---

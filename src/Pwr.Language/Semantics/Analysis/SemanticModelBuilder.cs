@@ -177,6 +177,11 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
     private void BindSwitch(SwitchStatementSyntax statement)
     {
         _ = BindExpression(statement.Condition);
+        var currentItem = new SemanticSymbol("$_", SemanticSymbolKind.Variable, TypeSymbol.Any);
+        var previousCurrentItem = _variables.GetValueOrDefault("$_");
+        var previousPsItem = _variables.GetValueOrDefault("$PSItem");
+        _variables["$_"] = new VariableState(currentItem, TypeSymbol.Any);
+        _variables["$PSItem"] = new VariableState(currentItem, TypeSymbol.Any);
         _loopDepth++;
         try
         {
@@ -186,8 +191,19 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                 foreach (var child in clause.Body.Statements) BindStatement(child);
             }
         }
-        finally { _loopDepth--; }
-        _types[statement] = TypeSymbol.Void;
+        finally
+        {
+            _loopDepth--;
+            RestoreVariable("$_", previousCurrentItem);
+            RestoreVariable("$PSItem", previousPsItem);
+        }
+        Record(statement, TypeSymbol.Void, currentItem);
+    }
+
+    private void RestoreVariable(string name, VariableState? state)
+    {
+        if (state is null) _variables.Remove(name);
+        else _variables[name] = state;
     }
 
     private void BindTry(TryStatementSyntax statement)
