@@ -81,6 +81,16 @@ nullable/default values, and public single-string constructors. Conversion
 failure becomes command error output and prevents handler invocation.
 Parameters whose position is `-1` are named-only. Native commands deliberately
 retain their unmodified raw argument vector.
+Pipeline-enabled parameters bind one upstream record at a time in PowerShell's
+exact-value, exact-property, converted-value, and converted-property phases.
+Property lookup includes case-insensitive canonical names and aliases over
+dictionaries, component-model descriptors, and public CLR properties. Exact
+bindings may narrow the parameter set before conversion bindings are attempted.
+Explicit arguments are never overwritten. A registered command with pipeline
+metadata receives one handler call per record; a command without it continues
+to receive the original lazy stream in one call. Iterators preserve downstream
+early-stop disposal, check cancellation between records, and accumulate binding
+and handler errors independently from success output.
 Native stdout and stderr map to the two outputs, and native completion updates
 `$LASTEXITCODE`. Native stdout is pulled one line at a time while stdin is
 written concurrently. Disposing an incompletely consumed native stream stops
@@ -172,6 +182,15 @@ Registered commands express the same membership with `CommandParameterSet` and
 an optional `defaultParameterSetName` passed to `RegisterCommand`. Their selected
 set is available to the handler as `CommandContext.ParameterSetName`; ambiguous,
 incompatible, or set-specific-mandatory failures do not invoke the handler.
+`ValueFromPipeline` and `ValueFromPipelineByPropertyName` are retained on common
+and set-specific `[Parameter()]` declarations. Downstream call sites defer
+pipeline-satisfiable mandatory and ambiguity decisions until each record is
+available. Each record then runs the four binding phases, conversion,
+parameter-set resolution, and mandatory checks before the function body or host
+handler executes. Failed records write error output and do not block later
+records; empty input performs no per-record invocation. Bytecode functions,
+tree-interpreted fallback functions, persisted session functions, and registered
+commands use the same runtime binder.
 
 Function output inference includes explicit `return` expressions and ordinary
 expression statements because PowerShell writes both to the success stream.

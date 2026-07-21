@@ -12,6 +12,7 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
 {
     private readonly DiagnosticBag _diagnostics = new();
     private readonly Dictionary<string, SemanticSymbol> _sessionVariables = CreateSessionVariables(session);
+    private bool _hasPipelineInput;
 
     public BoundProgram Bind(IReadOnlyList<StatementSyntax> statements) =>
         new(statements.Select(BindStatement).ToArray(), [.. _diagnostics]);
@@ -155,8 +156,7 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
             BindExpression(assignment.Expression), GetType(assignment)),
         PostfixUnaryExpressionSyntax postfix => new BoundPostfixUnaryExpression(
             BindExpression(postfix.Operand), postfix.OperatorToken.Kind, GetType(postfix)),
-        PipelineExpressionSyntax pipeline => new BoundPipelineExpression(
-            pipeline.Elements.Select(BindExpression).ToArray(), GetType(pipeline)),
+        PipelineExpressionSyntax pipeline => BindPipeline(pipeline),
         ScriptBlockExpressionSyntax scriptBlock => new BoundScriptBlockExpression(
             BindBlock(scriptBlock.Block), GetType(scriptBlock)),
         TypeExpressionSyntax type => new BoundTypeExpression(type.Name.Text, GetType(type)),
@@ -336,6 +336,8 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
                 supplied,
                 function.DefaultParameterSetName,
                 out var selectedSetName);
+            var defersToPipelineBinding = _hasPipelineInput && function.Parameters.Any(AcceptsPipelineInput);
+            if (defersToPipelineBinding && resolution != ParameterSetResolution.NoMatch) return result;
             if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
             {
                 _diagnostics.Report(
@@ -388,6 +390,30 @@ internal sealed class Binder(SemanticModel semanticModel, EvaluationSession? ses
         yield return parameter.Name.TrimStart('$', '-');
         foreach (var alias in parameter.Aliases) yield return alias;
     }
+
+    private BoundPipelineExpression BindPipeline(PipelineExpressionSyntax pipeline)
+    {
+        var elements = new BoundExpression[pipeline.Elements.Count];
+        for (var index = 0; index < pipeline.Elements.Count; index++)
+        {
+            var previous = _hasPipelineInput;
+            _hasPipelineInput = index != 0;
+            try
+            {
+                elements[index] = BindExpression(pipeline.Elements[index]);
+            }
+            finally
+            {
+                _hasPipelineInput = previous;
+            }
+        }
+        return new BoundPipelineExpression(elements, GetType(pipeline));
+    }
+
+    private static bool AcceptsPipelineInput(SemanticSymbol parameter) =>
+        parameter.ValueFromPipeline || parameter.ValueFromPipelineByPropertyName ||
+        parameter.ParameterSets.Any(parameterSet =>
+            parameterSet.ValueFromPipeline || parameterSet.ValueFromPipelineByPropertyName);
 
     private TypeSymbol GetType(SyntaxNode syntax) => semanticModel.GetTypeInfo(syntax).Type;
 

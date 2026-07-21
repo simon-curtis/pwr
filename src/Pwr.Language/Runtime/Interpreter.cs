@@ -10,6 +10,22 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         program.Statements.OfType<BoundFunctionDeclaration>().ToDictionary(
             function => function.Function.Name,
             StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RuntimeParameterBindingTable> _runtimeParameters =
+        program.Statements.OfType<BoundFunctionDeclaration>().ToDictionary(
+            function => function.Function.Name,
+            function => new RuntimeParameterBindingTable(
+                function.Parameters.Select((parameter, index) => new RuntimeParameterMetadata(
+                        parameter.Name,
+                        parameter.Type,
+                        index,
+                        parameter.IsMandatory,
+                        parameter.Aliases,
+                        parameter.ParameterSets,
+                        parameter.ValueFromPipeline,
+                        parameter.ValueFromPipelineByPropertyName))
+                    .ToArray(),
+                function.Function.DefaultParameterSetName),
+            StringComparer.OrdinalIgnoreCase);
 
     public object? Evaluate()
     {
@@ -295,14 +311,20 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
     private object? EvaluatePipeline(BoundPipelineExpression expression)
     {
         if (expression.Elements.Count == 0) return null;
-        var result = EvaluateExpression(expression.Elements[0]);
+        var result = expression.Elements[0] is BoundCallExpression firstCall
+            ? EvaluateCall(firstCall, [], hasPipelineInput: false, preserveStream: true)
+            : EvaluateExpression(expression.Elements[0]);
         for (var index = 1; index < expression.Elements.Count; index++)
         {
             result = expression.Elements[index] is BoundCallExpression call
-                ? EvaluateCall(call, EnumeratePipelineInput(result))
+                ? EvaluateCall(
+                    call,
+                    EnumeratePipelineInput(result),
+                    hasPipelineInput: true,
+                    preserveStream: true)
                 : EvaluateExpression(expression.Elements[index]);
         }
-        return result;
+        return result is PipelineStream stream ? CollapseOutput(stream.Values) : result;
     }
 
     private object? EvaluateAssignment(BoundAssignmentExpression expression)
@@ -331,9 +353,14 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         return value;
     }
 
-    private object? EvaluateCall(BoundCallExpression expression) => EvaluateCall(expression, []);
+    private object? EvaluateCall(BoundCallExpression expression) =>
+        EvaluateCall(expression, [], hasPipelineInput: false, preserveStream: false);
 
-    private object? EvaluateCall(BoundCallExpression expression, object?[] pipelineInput)
+    private object? EvaluateCall(
+        BoundCallExpression expression,
+        IEnumerable<object?> pipelineInput,
+        bool hasPipelineInput,
+        bool preserveStream)
     {
         var arguments = expression.ParameterArguments.Count == 0
             ? expression.Arguments.Select(EvaluateExpression).ToArray()
@@ -342,33 +369,100 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             argument => argument.Parameter.Name,
             argument => EvaluateExpression(argument.Value),
             StringComparer.OrdinalIgnoreCase);
+        var explicitArguments = expression.ParameterArguments.Count == 0
+            ? arguments
+            : expression.ParameterArguments.Select(argument =>
+                parameterValues[argument.Parameter.Name]).ToArray();
+        var explicitParameterNames = expression.ParameterArguments.Count == 0
+            ? Enumerable.Repeat<string?>(null, explicitArguments.Length).ToArray()
+            : expression.ParameterArguments.Select(argument =>
+                (string?)argument.Parameter.Name).ToArray();
         if (!_functions.TryGetValue(expression.Name, out var function))
         {
-            var commandArguments = expression.ParameterArguments.Count == 0
-                ? arguments
-                : expression.ParameterArguments.Select(argument =>
-                    parameterValues[argument.Parameter.Name]).ToArray();
-            var parameterNames = expression.ParameterArguments.Count == 0
-                ? Enumerable.Repeat<string?>(null, commandArguments.Length).ToArray()
-                : expression.ParameterArguments.Select(argument =>
-                    (string?)argument.Parameter.Name).ToArray();
-            return session.TryInvokeCommand(
+            if (!session.TryInvokeCommand(
                 expression.Name,
-                commandArguments,
-                parameterNames,
+                explicitArguments,
+                explicitParameterNames,
                 pipelineInput,
-                hasPipelineInput: pipelineInput.Length != 0,
-                out var commandResult)
-                ? CollapseOutput(commandResult.Output)
-                : null;
+                hasPipelineInput,
+                out var commandResult))
+            {
+                return null;
+            }
+            return preserveStream
+                ? new PipelineStream(commandResult.Output)
+                : CollapseOutput(commandResult.Output);
         }
-        if (pipelineInput.Length != 0 && expression.ParameterArguments.Count == 0)
+        var bindingTable = _runtimeParameters[function.Function.Name];
+        if (hasPipelineInput && bindingTable.AcceptsPipelineInput)
+        {
+            return new PipelineStream(InvokeFunctionPipeline(
+                function,
+                bindingTable,
+                explicitArguments,
+                explicitParameterNames,
+                pipelineInput));
+        }
+        if (hasPipelineInput && expression.ParameterArguments.Count == 0)
         {
             arguments = [.. pipelineInput, .. arguments];
         }
+        return EvaluateFunction(
+            function,
+            arguments,
+            parameterValues,
+            usePositionalArguments: expression.ParameterArguments.Count == 0);
+    }
+
+    private IEnumerable<object?> InvokeFunctionPipeline(
+        BoundFunctionDeclaration function,
+        RuntimeParameterBindingTable bindingTable,
+        IReadOnlyList<object?> explicitArguments,
+        IReadOnlyList<string?> explicitParameterNames,
+        IEnumerable<object?> pipelineInput)
+    {
+        foreach (var pipelineValue in pipelineInput)
+        {
+            session.CancellationToken.ThrowIfCancellationRequested();
+            if (!PipelineParameterBinder.TryBind(
+                "function",
+                function.Function.Name,
+                bindingTable,
+                explicitArguments,
+                explicitParameterNames,
+                hasPipelineInput: true,
+                pipelineValue,
+                out var arguments,
+                out var parameterNames,
+                out _,
+                out var error))
+            {
+                session.ReportError(error!);
+                continue;
+            }
+            var parameterValues = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            for (var index = 0; index < arguments.Length; index++)
+            {
+                parameterValues[parameterNames[index]!] = arguments[index];
+            }
+            var output = EvaluateFunction(function, [], parameterValues, usePositionalArguments: false);
+            foreach (var item in EnumeratePipelineInput(output))
+            {
+                session.CancellationToken.ThrowIfCancellationRequested();
+                yield return item;
+            }
+        }
+    }
+
+    private object? EvaluateFunction(
+        BoundFunctionDeclaration function,
+        object?[] arguments,
+        Dictionary<string, object?> parameterValues,
+        bool usePositionalArguments)
+    {
         var supplied = function.Parameters.Select((parameter, index) =>
             parameterValues.ContainsKey(parameter.Name) ||
-            expression.ParameterArguments.Count == 0 && index < arguments.Length).ToArray();
+            usePositionalArguments && index < arguments.Length).ToArray();
         var parameterSets = function.Parameters.Select(parameter => parameter.ParameterSets).ToArray();
         var mandatoryParameters = function.Parameters.Select(parameter => parameter.IsMandatory).ToArray();
         var setNames = ParameterSetResolver.GetSetNames(
@@ -400,10 +494,10 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
             {
                 var parameter = function.Parameters[index];
                 var hasArgument = parameterValues.TryGetValue(parameter.Name, out var namedValue) ||
-                    expression.ParameterArguments.Count == 0 && index < arguments.Length;
+                    usePositionalArguments && index < arguments.Length;
                 var argumentValue = parameterValues.ContainsKey(parameter.Name)
                     ? namedValue
-                    : expression.ParameterArguments.Count == 0 && index < arguments.Length
+                    : usePositionalArguments && index < arguments.Length
                         ? arguments[index]
                         : null;
                 if (!hasArgument && ParameterSetResolver.IsMandatory(
@@ -451,11 +545,12 @@ internal sealed class Interpreter(BoundProgram program, EvaluationSession sessio
         }
     }
 
-    private static object?[] EnumeratePipelineInput(object? value) => value switch
+    private static IEnumerable<object?> EnumeratePipelineInput(object? value) => value switch
     {
         null => [],
+        PipelineStream stream => stream.Values,
         string => [value],
-        System.Collections.IEnumerable enumerable => enumerable.Cast<object?>().ToArray(),
+        System.Collections.IEnumerable enumerable => enumerable.Cast<object?>(),
         _ => [value],
     };
 

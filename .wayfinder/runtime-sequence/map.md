@@ -31,6 +31,7 @@ security, documentation, and performance gates.
 - [Convert typed user-function arguments](tickets/01-user-function-conversion.md) — Shared runtime conversion now covers bytecode, interpreter, tail-rebinding, and persisted-function calls with non-executing binding failures.
 - [Enforce mandatory parameters and parameter aliases](tickets/02-mandatory-aliases.md) — Canonical and alias binding plus mandatory enforcement now agree across semantic analysis, bytecode, fallback interpretation, tail calls, persisted functions, and host commands.
 - [Resolve PowerShell parameter sets](tickets/03-parameter-sets.md) — Default precedence, membership intersection, set-specific mandatory checks, and ambiguity/no-match behavior now agree across functions, REPL persistence, tail rebinding, fallback, and host commands.
+- [Bind command parameters from pipeline input](tickets/04-pipeline-binding.md) — Four-phase by-value/property binding now runs lazily per record with conversion, aliases, parameter sets, cancellation, and separate errors across functions and host commands.
 
 ## Not yet specified
 

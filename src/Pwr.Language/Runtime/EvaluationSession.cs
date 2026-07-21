@@ -147,10 +147,20 @@ public sealed class EvaluationSession : ISemanticResolver
         if (_commands.TryGetValue(name, out var command))
         {
             CancellationToken.ThrowIfCancellationRequested();
+            if (hasPipelineInput && command.AcceptsPipelineInput)
+            {
+                var errors = new List<string>();
+                result = TrackCommandCompletion(new CommandResult(
+                    InvokePipelineRecords(command, arguments, parameterNames, pipelineInput, errors),
+                    errors));
+                return true;
+            }
             if (!CommandArgumentConverter.TryBind(
                 command,
                 arguments,
                 parameterNames,
+                hasPipelineInput: false,
+                pipelineValue: null,
                 out var convertedArguments,
                 out var boundParameters,
                 out var selectedParameterSetName,
@@ -183,6 +193,46 @@ public sealed class EvaluationSession : ISemanticResolver
         }
         result = null!;
         return false;
+    }
+
+    private IEnumerable<object?> InvokePipelineRecords(
+        RuntimeCommand command,
+        IReadOnlyList<object?> arguments,
+        IReadOnlyList<string?> parameterNames,
+        IEnumerable<object?> pipelineInput,
+        List<string> errors)
+    {
+        foreach (var pipelineValue in pipelineInput)
+        {
+            CancellationToken.ThrowIfCancellationRequested();
+            if (!CommandArgumentConverter.TryBind(
+                command,
+                arguments,
+                parameterNames,
+                hasPipelineInput: true,
+                pipelineValue,
+                out var convertedArguments,
+                out var boundParameters,
+                out var selectedParameterSetName,
+                out var bindingError))
+            {
+                errors.Add(bindingError!);
+                continue;
+            }
+            var recordResult = command.Handler(new CommandContext(
+                convertedArguments,
+                boundParameters,
+                [pipelineValue],
+                HasPipelineInput: true,
+                CancellationToken,
+                selectedParameterSetName));
+            errors.AddRange(recordResult.Errors);
+            foreach (var output in recordResult.Output)
+            {
+                CancellationToken.ThrowIfCancellationRequested();
+                yield return output;
+            }
+        }
     }
 
     private CommandResult TrackCommandCompletion(CommandResult result)
@@ -247,7 +297,10 @@ public sealed class EvaluationSession : ISemanticResolver
                 function.ParameterTypes[index],
                 aliases: function.ParameterAliases[index],
                 isMandatory: function.MandatoryParameters[index],
-                parameterSets: function.ParameterSets[index])).ToArray();
+                parameterSets: function.ParameterSets[index],
+                valueFromPipeline: function.ValueFromPipelineParameters[index],
+                valueFromPipelineByPropertyName:
+                    function.ValueFromPipelineByPropertyNameParameters[index])).ToArray();
             definition = new SemanticSymbolDefinition(
                 name,
                 SemanticSymbolKind.Function,
@@ -266,7 +319,9 @@ public sealed class EvaluationSession : ISemanticResolver
                 position: parameter.Position >= 0 ? parameter.Position : null,
                 aliases: parameter.Aliases,
                 isMandatory: parameter.Mandatory,
-                parameterSets: command.ParameterSets[index])).ToArray();
+                parameterSets: command.ParameterSets[index],
+                valueFromPipeline: parameter.ValueFromPipeline,
+                valueFromPipelineByPropertyName: parameter.ValueFromPipelineByPropertyName)).ToArray();
             definition = new SemanticSymbolDefinition(
                 command.Name,
                 SemanticSymbolKind.Command,

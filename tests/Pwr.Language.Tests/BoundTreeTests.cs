@@ -248,8 +248,8 @@ public sealed class BoundTreeTests
             function Select-Target {
                 [CmdletBinding(DefaultParameterSetName = 'ByName')]
                 param(
-                    [Parameter(ParameterSetName = 'ByName', Mandatory = $true)][string]$Name,
-                    [Parameter(ParameterSetName = 'ById')][int]$Id)
+                    [Parameter(ParameterSetName = 'ByName', Mandatory = $true, ValueFromPipeline = $true)][string]$Name,
+                    [Parameter(ParameterSetName = 'ById', ValueFromPipelineByPropertyName = $true)][int]$Id)
                 return $Name
             }
             """;
@@ -262,9 +262,11 @@ public sealed class BoundTreeTests
         await Assert.That(function.Function.DefaultParameterSetName).IsEqualTo("ByName");
         await Assert.That(function.Parameters[0].IsMandatory).IsFalse();
         await Assert.That(function.Parameters[0].ParameterSets)
-            .IsEquivalentTo([new ParameterSetMetadata("ByName", IsMandatory: true)]);
+            .IsEquivalentTo([new ParameterSetMetadata(
+                "ByName", IsMandatory: true, ValueFromPipeline: true)]);
         await Assert.That(function.Parameters[1].ParameterSets)
-            .IsEquivalentTo([new ParameterSetMetadata("ById")]);
+            .IsEquivalentTo([new ParameterSetMetadata(
+                "ById", ValueFromPipelineByPropertyName: true)]);
     }
 
     [Test]

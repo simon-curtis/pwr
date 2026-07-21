@@ -28,7 +28,9 @@ public sealed class SemanticSymbol(
     IReadOnlyList<string>? aliases = null,
     bool isMandatory = false,
     IReadOnlyList<ParameterSetMetadata>? parameterSets = null,
-    string? defaultParameterSetName = null)
+    string? defaultParameterSetName = null,
+    bool valueFromPipeline = false,
+    bool valueFromPipelineByPropertyName = false)
 {
     public string Name { get; } = name;
 
@@ -61,12 +63,22 @@ public sealed class SemanticSymbol(
     public IReadOnlyList<ParameterSetMetadata> ParameterSets { get; } = parameterSets ?? [];
 
     public string? DefaultParameterSetName { get; } = defaultParameterSetName;
+
+    public bool ValueFromPipeline { get; } = valueFromPipeline;
+
+    public bool ValueFromPipelineByPropertyName { get; } = valueFromPipelineByPropertyName;
 }
 
 /// <summary>Describes one parameter's membership and mandatory state in a named parameter set.</summary>
 /// <param name="Name">The case-insensitive set name.</param>
 /// <param name="IsMandatory">Whether the parameter is mandatory when the set is selected.</param>
-public sealed record ParameterSetMetadata(string Name, bool IsMandatory = false);
+/// <param name="ValueFromPipeline">Whether this parameter accepts the whole pipeline record in this set.</param>
+/// <param name="ValueFromPipelineByPropertyName">Whether this parameter accepts a matching record property in this set.</param>
+public sealed record ParameterSetMetadata(
+    string Name,
+    bool IsMandatory = false,
+    bool ValueFromPipeline = false,
+    bool ValueFromPipelineByPropertyName = false);
 
 public sealed record SemanticSymbolDefinition(
     string Name,

@@ -17,6 +17,23 @@ internal static class ParameterSetResolver
         ReadOnlySpan<bool> supplied,
         string? defaultParameterSetName,
         out string? selectedSetName)
+        => Resolve(
+            setNames,
+            parameterSets,
+            mandatoryParameters,
+            supplied,
+            defaultParameterSetName,
+            initialCandidates: default,
+            out selectedSetName);
+
+    public static ParameterSetResolution Resolve(
+        IReadOnlyList<string> setNames,
+        IReadOnlyList<IReadOnlyList<ParameterSetMetadata>> parameterSets,
+        IReadOnlyList<bool> mandatoryParameters,
+        ReadOnlySpan<bool> supplied,
+        string? defaultParameterSetName,
+        ReadOnlySpan<bool> initialCandidates,
+        out string? selectedSetName)
     {
         selectedSetName = null;
         if (setNames.Count == 0) return ParameterSetResolution.NotApplicable;
@@ -24,7 +41,14 @@ internal static class ParameterSetResolver
         Span<bool> candidates = setNames.Count <= 128
             ? stackalloc bool[setNames.Count]
             : new bool[setNames.Count];
-        candidates.Fill(true);
+        if (initialCandidates.Length == setNames.Count)
+        {
+            initialCandidates.CopyTo(candidates);
+        }
+        else
+        {
+            candidates.Fill(true);
+        }
         for (var parameterIndex = 0; parameterIndex < parameterSets.Count; parameterIndex++)
         {
             if (parameterIndex >= supplied.Length || !supplied[parameterIndex] ||

@@ -432,6 +432,356 @@ public sealed class CompilationTests
     }
 
     [Test]
+    public async Task Evaluate_UserFunctionBindsAndConvertsEveryPipelineRecordInBytecode()
+    {
+        const string source = """
+            function Convert-Value {
+                param([Parameter(ValueFromPipeline = $true, Mandatory = $true)][int]$Value)
+                return $Value * 2
+            }
+            @('1', '2', '3') | Convert-Value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.Bytecode);
+        await Assert.That((object?[])result.Value!).IsEquivalentTo(
+            [(object?)2L, (object?)4L, (object?)6L]);
+    }
+
+    [Test]
+    public async Task Evaluate_UserFunctionBindsPipelinePropertiesByCanonicalNameAndAlias()
+    {
+        const string source = """
+            function Get-RecordName {
+                param(
+                    [Parameter(ValueFromPipelineByPropertyName = $true, Mandatory = $true)]
+                    [Alias('Label')]
+                    [string]$Name)
+                return $Name
+            }
+            @(@{ Label = 'first' }, @{ Name = 'second' }) | Get-RecordName
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That((object?[])result.Value!).IsEquivalentTo(
+            [(object?)"first", (object?)"second"]);
+    }
+
+    [Test]
+    public async Task Evaluate_ExactPipelineTypeSelectsSetBeforeDefaultAndConversionPhases()
+    {
+        const string source = """
+            function Select-Input {
+                [CmdletBinding(DefaultParameterSetName = 'Text')]
+                param(
+                    [Parameter(ParameterSetName = 'Text', ValueFromPipeline = $true)][string]$Text,
+                    [Parameter(ParameterSetName = 'Object', ValueFromPipeline = $true)][object]$Object)
+                return $Object
+            }
+            42 | Select-Input
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(42L);
+    }
+
+    [Test]
+    public async Task Evaluate_PipelineRecordCanBindMultipleByValueParametersAcrossPhases()
+    {
+        const string source = """
+            function Copy-InPhases {
+                param(
+                    [Parameter(ValueFromPipeline = $true)][string]$Converted,
+                    [Parameter(ValueFromPipeline = $true)][object]$Exact)
+                return @($Converted, $Exact)
+            }
+            42 | Copy-InPhases
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)"42", (object?)42L]);
+    }
+
+    [Test]
+    public async Task Evaluate_ExplicitFunctionArgumentWinsOverPipelineBindingForEveryRecord()
+    {
+        const string source = """
+            function Select-Value {
+                param([Parameter(ValueFromPipeline = $true)][int]$Value)
+                return $Value
+            }
+            @(1, 2) | Select-Value -Value 9
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)9L, (object?)9L]);
+    }
+
+    [Test]
+    public async Task Evaluate_PipelineConversionErrorSkipsOnlyTheFailingFunctionRecord()
+    {
+        const string source = """
+            function Convert-Value {
+                param([Parameter(ValueFromPipeline = $true, Mandatory = $true)][int]$Value)
+                return $Value
+            }
+            @('1', 'bad', '3') | Convert-Value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)1L, (object?)3L]);
+        await Assert.That(result.ErrorOutput).Count().IsEqualTo(1);
+        await Assert.That(result.ErrorOutput[0]).Contains("Cannot convert value 'bad'");
+    }
+
+    [Test]
+    public async Task Evaluate_PipelineFunctionRemainsLazyWhenDownstreamStopsEarly()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand("Get-Lazy", _ => new CommandResult(GetLazyValues(), []));
+        session.RegisterCommand("Select-First", context => new CommandResult(
+            context.PipelineInput.Take(1), []));
+        const string source = """
+            function Copy-Value {
+                param([Parameter(ValueFromPipeline = $true)][int]$Value)
+                return $Value
+            }
+            Get-Lazy | Copy-Value | Select-First
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo(1L);
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterFallbackBindsPipelineRecordsLazily()
+    {
+        const string source = """
+            function Convert-Value {
+                param([Parameter(ValueFromPipeline = $true, Mandatory = $true)][int]$Value)
+                try { return $Value * 2 } finally { $finished = $true }
+            }
+            @(1, 2, 3) | Convert-Value
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate();
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That((object?[])result.Value!).IsEquivalentTo(
+            [(object?)2L, (object?)4L, (object?)6L]);
+    }
+
+    [Test]
+    public async Task Evaluate_InterpreterPipelineDoesNotPullPastDownstreamEarlyStop()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand("Get-Lazy", _ => new CommandResult(GetLazyValues(), []));
+        session.RegisterCommand("Select-First", context => new CommandResult(
+            context.PipelineInput.Take(1), []));
+        const string source = """
+            function Copy-Value {
+                param([Parameter(ValueFromPipeline = $true)][int]$Value)
+                try { return $Value } finally { $finished = $true }
+            }
+            Get-Lazy | Copy-Value | Select-First
+            """;
+
+        var result = Compilation.CreateScript(source).Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Engine).IsEqualTo(ExecutionEngine.TreeInterpreter);
+        await Assert.That(result.Value).IsEqualTo(1L);
+    }
+
+    [Test]
+    public async Task Evaluate_PersistedFunctionRetainsPipelineBindingMetadata()
+    {
+        var session = new EvaluationSession();
+        var declaration = Compilation.CreateScript("""
+            function Convert-Value {
+                param([Parameter(ValueFromPipeline = $true, Mandatory = $true)][int]$Value)
+                return $Value * 2
+            }
+            """).Evaluate(session);
+
+        var call = Compilation.CreateScript("@(1, 2, 3) | Convert-Value").Evaluate(session);
+
+        await Assert.That(declaration.Diagnostics).IsEmpty();
+        await Assert.That(call.Diagnostics).IsEmpty();
+        await Assert.That((object?[])call.Value!).IsEquivalentTo(
+            [(object?)2L, (object?)4L, (object?)6L]);
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredCommandBindsPropertiesAndInvokesHandlerPerRecord()
+    {
+        var invocations = 0;
+        var session = new EvaluationSession();
+        session.RegisterCommand("Get-Records", _ => new CommandResult(
+            [new PipelineRecord("first", "1"), new PipelineRecord("second", "2")], []));
+        session.RegisterCommand(
+            "Convert-Record",
+            context =>
+            {
+                invocations++;
+                var record = (PipelineRecord)context.PipelineInput.Single()!;
+                return CommandResult.FromOutput(
+                    $"{context.BoundParameters["$Name"]}:{context.BoundParameters["$Count"]}:{record.Label}");
+            },
+            TypeSymbol.String,
+            parameters:
+            [
+                new CommandParameter(
+                    "Name",
+                    TypeSymbol.String,
+                    Aliases: ["Label"],
+                    ValueFromPipelineByPropertyName: true),
+                new CommandParameter(
+                    "Count",
+                    TypeSymbol.Int,
+                    ValueFromPipelineByPropertyName: true),
+            ]);
+
+        var result = Compilation.CreateScript("Get-Records | Convert-Record").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(invocations).IsEqualTo(2);
+        await Assert.That((object?[])result.Value!).IsEquivalentTo(
+            [(object?)"first:1:first", (object?)"second:2:second"]);
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredPipelineCommandSelectsSetSpecificBindingBeforeDefault()
+    {
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Select-Input",
+            context => CommandResult.FromOutput(
+                $"{context.ParameterSetName}:{context.BoundParameters["$Value"]}"),
+            TypeSymbol.String,
+            parameters:
+            [
+                new CommandParameter(
+                    "Value",
+                    TypeSymbol.Any,
+                    ParameterSets:
+                    [
+                        new CommandParameterSet("Text"),
+                        new CommandParameterSet("Object", ValueFromPipeline: true),
+                    ]),
+            ],
+            defaultParameterSetName: "Text");
+
+        var result = Compilation.CreateScript("42 | Select-Input").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsEqualTo("Object:42");
+    }
+
+    [Test]
+    public async Task Evaluate_RegisteredPipelineCommandKeepsErrorsSeparateAndContinues()
+    {
+        var invocations = 0;
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Test-Record",
+            context =>
+            {
+                invocations++;
+                var value = (long)context.BoundParameters["$Value"]!;
+                return new CommandResult([value], value == 2 ? ["record-two"] : []);
+            },
+            TypeSymbol.Int,
+            parameters:
+            [
+                new CommandParameter(
+                    "Value", TypeSymbol.Int, Mandatory: true, ValueFromPipeline: true),
+            ]);
+
+        var result = Compilation.CreateScript("@('1', 'bad', '2') | Test-Record").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(invocations).IsEqualTo(2);
+        await Assert.That((object?[])result.Value!).IsEquivalentTo([(object?)1L, (object?)2L]);
+        await Assert.That(result.ErrorOutput.Count).IsEqualTo(2);
+        await Assert.That(result.ErrorOutput.Any(error => error.Contains("'bad'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.ErrorOutput).Contains("record-two");
+    }
+
+    [Test]
+    public async Task Evaluate_EmptyPipelineDoesNotInvokePipelineBindingHandler()
+    {
+        var invocations = 0;
+        var session = new EvaluationSession();
+        session.RegisterCommand(
+            "Test-Record",
+            _ =>
+            {
+                invocations++;
+                return CommandResult.FromOutput("unexpected");
+            },
+            parameters:
+            [
+                new CommandParameter(
+                    "Value", TypeSymbol.Int, Mandatory: true, ValueFromPipeline: true),
+            ]);
+
+        var result = Compilation.CreateScript("@() | Test-Record").Evaluate(session);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(invocations).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Evaluate_PipelineBindingObservesCancellationBetweenRecords()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var invocations = 0;
+        var session = new EvaluationSession { CancellationToken = cancellation.Token };
+        session.RegisterCommand(
+            "Stop-Pipeline",
+            context =>
+            {
+                invocations++;
+                cancellation.Cancel();
+                return CommandResult.FromOutput(context.BoundParameters["$Value"]);
+            },
+            parameters:
+            [
+                new CommandParameter("Value", TypeSymbol.Int, ValueFromPipeline: true),
+            ]);
+        var wasCanceled = false;
+
+        try
+        {
+            _ = Compilation.CreateScript("@(1, 2) | Stop-Pipeline").Evaluate(session);
+        }
+        catch (OperationCanceledException)
+        {
+            wasCanceled = true;
+        }
+
+        await Assert.That(wasCanceled).IsTrue();
+        await Assert.That(invocations).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task Evaluate_BytecodeLoopObservesSessionCancellation()
     {
         using var cancellation = new CancellationTokenSource();
@@ -1294,6 +1644,8 @@ public sealed class CompilationTests
         Slow,
         Fast,
     }
+
+    private sealed record PipelineRecord(string Label, string Count);
 
     private static IEnumerable<object?> GetLazyValues()
     {

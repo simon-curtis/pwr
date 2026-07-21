@@ -34,7 +34,13 @@ public delegate CommandResult CommandHandler(CommandContext context);
 /// <summary>Describes a registered-command parameter's membership in one parameter set.</summary>
 /// <param name="Name">The case-insensitive parameter-set name.</param>
 /// <param name="Mandatory">Whether the parameter is mandatory when this set is selected.</param>
-public sealed record CommandParameterSet(string Name, bool Mandatory = false);
+/// <param name="ValueFromPipeline">Whether the whole pipeline record binds in this set.</param>
+/// <param name="ValueFromPipelineByPropertyName">Whether a matching record property binds in this set.</param>
+public sealed record CommandParameterSet(
+    string Name,
+    bool Mandatory = false,
+    bool ValueFromPipeline = false,
+    bool ValueFromPipelineByPropertyName = false);
 
 /// <summary>Describes a parameter accepted by a registered command.</summary>
 /// <param name="Name">The parameter name, with or without a leading dollar sign.</param>
@@ -43,13 +49,17 @@ public sealed record CommandParameterSet(string Name, bool Mandatory = false);
 /// <param name="Mandatory">Whether callers must supply the parameter.</param>
 /// <param name="Aliases">Optional case-insensitive alternative names, without a leading dash.</param>
 /// <param name="ParameterSets">Optional set-specific membership and mandatory metadata. An empty list means all sets.</param>
+/// <param name="ValueFromPipeline">Whether the whole pipeline record binds in every set.</param>
+/// <param name="ValueFromPipelineByPropertyName">Whether a matching record property binds in every set.</param>
 public sealed record CommandParameter(
     string Name,
     TypeSymbol Type,
     int Position = -1,
     bool Mandatory = false,
     IReadOnlyList<string>? Aliases = null,
-    IReadOnlyList<CommandParameterSet>? ParameterSets = null);
+    IReadOnlyList<CommandParameterSet>? ParameterSets = null,
+    bool ValueFromPipeline = false,
+    bool ValueFromPipelineByPropertyName = false);
 
 internal sealed record RuntimeCommand(
     string Name,
@@ -61,15 +71,45 @@ internal sealed record RuntimeCommand(
 {
     public IReadOnlyList<IReadOnlyList<ParameterSetMetadata>> ParameterSets { get; } = Parameters.Select(parameter =>
         (IReadOnlyList<ParameterSetMetadata>)parameter.ParameterSets!.Select(parameterSet =>
-            new ParameterSetMetadata(parameterSet.Name, parameterSet.Mandatory)).ToArray()).ToArray();
+            new ParameterSetMetadata(
+                parameterSet.Name,
+                parameterSet.Mandatory,
+                parameterSet.ValueFromPipeline,
+                parameterSet.ValueFromPipelineByPropertyName)).ToArray()).ToArray();
 
     public IReadOnlyList<bool> MandatoryParameters { get; } =
         Parameters.Select(parameter => parameter.Mandatory).ToArray();
 
+    public IReadOnlyList<RuntimeParameterMetadata> RuntimeParameters { get; } = Parameters.Select(parameter =>
+        new RuntimeParameterMetadata(
+            parameter.Name,
+            parameter.Type,
+            parameter.Position,
+            parameter.Mandatory,
+            parameter.Aliases!,
+            parameter.ParameterSets!.Select(parameterSet => new ParameterSetMetadata(
+                parameterSet.Name,
+                parameterSet.Mandatory,
+                parameterSet.ValueFromPipeline,
+                parameterSet.ValueFromPipelineByPropertyName)).ToArray(),
+            parameter.ValueFromPipeline,
+            parameter.ValueFromPipelineByPropertyName)).ToArray();
+
+    private RuntimeParameterBindingTable? _bindingTable;
+
+    public RuntimeParameterBindingTable BindingTable =>
+        _bindingTable ??= new RuntimeParameterBindingTable(RuntimeParameters, DefaultParameterSetName);
+
+    public bool AcceptsPipelineInput => BindingTable.AcceptsPipelineInput;
+
     public IReadOnlyList<string> ParameterSetNames { get; } = ParameterSetResolver.GetSetNames(
         Parameters.Select(parameter =>
             (IReadOnlyList<ParameterSetMetadata>)parameter.ParameterSets!.Select(parameterSet =>
-                new ParameterSetMetadata(parameterSet.Name, parameterSet.Mandatory)).ToArray()).ToArray(),
+                new ParameterSetMetadata(
+                    parameterSet.Name,
+                    parameterSet.Mandatory,
+                    parameterSet.ValueFromPipeline,
+                    parameterSet.ValueFromPipelineByPropertyName)).ToArray()).ToArray(),
         DefaultParameterSetName);
 }
 

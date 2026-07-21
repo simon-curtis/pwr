@@ -94,7 +94,15 @@ Binding eliminates incompatible sets, honors
 `[CmdletBinding(DefaultParameterSetName = ...)]` when compatible, and otherwise
 uses mandatory satisfaction to select one set or reports ambiguity/no-match.
 The same selection runs for bytecode entry, allocation-free tail rebinding,
-interpreter fallback, and persisted REPL functions.
+interpreter fallback, and persisted REPL functions. `ValueFromPipeline` and
+`ValueFromPipelineByPropertyName` opt a parameter into lazy, per-record pipeline
+binding. PWR follows PowerShell's four binding phases: whole-value exact type,
+property exact type, then the corresponding conversion phases. Canonical names
+and aliases both match record properties case-insensitively; explicit arguments
+win, and each record reruns parameter-set selection and mandatory checks. A bad
+record writes a binding error and is skipped without stopping later records.
+The metadata persists with functions called from later REPL submissions and
+works in both bytecode and interpreter fallback.
 Constructs not covered
 by this initial opcode set, including
 `switch` and `try`, temporarily use the tree interpreter. The REPL
@@ -117,7 +125,14 @@ case-insensitive `CommandContext.BoundParameters` map. A host can attach
 `CommandParameterSet` entries and a default set during registration; incompatible
 or unresolved sets prevent handler execution, and the selected name is exposed
 as `CommandContext.ParameterSetName`. Values bound to typed
-host parameters are converted before the handler runs. This slice covers
+host parameters are converted before the handler runs. `CommandParameter` and
+`CommandParameterSet` expose the same two pipeline-binding flags. Commands that
+opt in are invoked once per upstream record, receive that record through
+`PipelineInput`, and expose its converted bindings in `BoundParameters`; empty
+input invokes no handler. Binding and handler errors remain on the separate
+error output, cancellation is checked between records, and downstream early
+termination stops upstream enumeration. Commands without pipeline-binding
+metadata retain the existing single-handler lazy-stream contract. This slice covers
 invariant scalar conversion, PowerShell-style Boolean truthiness,
 case-insensitive enums, scalar-to-array wrapping and per-element array
 conversion, nullable nulls and null-to-value-type defaults, and public

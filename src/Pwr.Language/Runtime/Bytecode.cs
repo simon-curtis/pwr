@@ -95,7 +95,9 @@ internal sealed class BytecodeFunction(
     IReadOnlyList<bool>? mandatoryParameters = null,
     IReadOnlyList<IReadOnlyList<string>>? parameterAliases = null,
     IReadOnlyList<IReadOnlyList<ParameterSetMetadata>>? parameterSets = null,
-    string? defaultParameterSetName = null)
+    string? defaultParameterSetName = null,
+    IReadOnlyList<bool>? valueFromPipelineParameters = null,
+    IReadOnlyList<bool>? valueFromPipelineByPropertyNameParameters = null)
 {
     public string Name { get; } = name;
     public Instruction[] Instructions { get; } = instructions;
@@ -111,6 +113,24 @@ internal sealed class BytecodeFunction(
         parameterSets ?? Enumerable.Repeat<IReadOnlyList<ParameterSetMetadata>>([], parameterNames.Count).ToArray(),
         defaultParameterSetName);
     public string? DefaultParameterSetName { get; } = defaultParameterSetName;
+    public IReadOnlyList<bool> ValueFromPipelineParameters { get; } = valueFromPipelineParameters ??
+        Enumerable.Repeat(false, parameterNames.Count).ToArray();
+    public IReadOnlyList<bool> ValueFromPipelineByPropertyNameParameters { get; } =
+        valueFromPipelineByPropertyNameParameters ?? Enumerable.Repeat(false, parameterNames.Count).ToArray();
+    public IReadOnlyList<RuntimeParameterMetadata> RuntimeParameters { get; } = parameterNames.Select((name, index) =>
+        new RuntimeParameterMetadata(
+            name,
+            parameterTypes[index],
+            index,
+            mandatoryParameters?[index] ?? false,
+            parameterAliases?[index] ?? [],
+            parameterSets?[index] ?? [],
+            valueFromPipelineParameters?[index] ?? false,
+            valueFromPipelineByPropertyNameParameters?[index] ?? false)).ToArray();
+    private RuntimeParameterBindingTable? _bindingTable;
+    public RuntimeParameterBindingTable BindingTable =>
+        _bindingTable ??= new RuntimeParameterBindingTable(RuntimeParameters, DefaultParameterSetName);
+    public bool AcceptsPipelineInput => BindingTable.AcceptsPipelineInput;
     public int LocalCount { get; } = localCount;
     public TypeSymbol ReturnType { get; } = returnType;
 }

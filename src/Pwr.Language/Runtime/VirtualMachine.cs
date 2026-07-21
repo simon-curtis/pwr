@@ -221,6 +221,14 @@ internal sealed class VirtualMachine
         _session.CancellationToken.ThrowIfCancellationRequested();
         if (_session.TryGetFunction(callSite.Name, out var registered))
         {
+            if (hasPipelineInput && registered.Function.AcceptsPipelineInput)
+            {
+                return VmValue.FromObject(new PipelineStream(InvokeFunctionPipeline(
+                    registered,
+                    arguments,
+                    callSite.ParameterNames,
+                    pipelineInput)));
+            }
             if (hasPipelineInput)
             {
                 arguments = [.. pipelineInput, .. arguments];
@@ -243,6 +251,42 @@ internal sealed class VirtualMachine
             return VmValue.FromObject(output);
         }
         return VmValue.Null;
+    }
+
+    private IEnumerable<object?> InvokeFunctionPipeline(
+        SessionFunction registered,
+        IReadOnlyList<object?> explicitArguments,
+        IReadOnlyList<string?> explicitParameterNames,
+        IEnumerable<object?> pipelineInput)
+    {
+        foreach (var pipelineValue in pipelineInput)
+        {
+            _session.CancellationToken.ThrowIfCancellationRequested();
+            if (!PipelineParameterBinder.TryBind(
+                "function",
+                registered.Function.Name,
+                registered.Function.BindingTable,
+                explicitArguments,
+                explicitParameterNames,
+                hasPipelineInput: true,
+                pipelineValue,
+                out var arguments,
+                out var parameterNames,
+                out _,
+                out var error))
+            {
+                _session.ReportError(error!);
+                continue;
+            }
+            var result = ReferenceEquals(registered.Program, _program)
+                ? ExecuteFunction(registered.Function, arguments, parameterNames)
+                : InvokeRegistered(registered, arguments, parameterNames);
+            foreach (var output in EnumeratePipelineInput(result.ToObject()))
+            {
+                _session.CancellationToken.ThrowIfCancellationRequested();
+                yield return output;
+            }
+        }
     }
 
     private void SynchronizeLastExitCode()

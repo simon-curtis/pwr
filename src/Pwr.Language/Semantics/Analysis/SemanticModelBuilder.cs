@@ -26,6 +26,7 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         new(ReferenceEqualityComparer.Instance);
     private int _scopeDepth;
     private int _loopDepth;
+    private bool _hasPipelineInput;
     private List<TypeSymbol>? _currentFunctionOutputs;
 
     public SemanticModel Build(SyntaxTree syntaxTree)
@@ -545,7 +546,9 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             signature: $"{parameter.Variable.Text}: {type.Name}",
             aliases: GetParameterAliases(parameter),
             isMandatory: parameterAttributes.IsMandatory,
-            parameterSets: parameterAttributes.ParameterSets);
+            parameterSets: parameterAttributes.ParameterSets,
+            valueFromPipeline: parameterAttributes.ValueFromPipeline,
+            valueFromPipelineByPropertyName: parameterAttributes.ValueFromPipelineByPropertyName);
     }
 
     private string[] GetParameterAliases(ParameterSyntax parameter)
@@ -570,16 +573,24 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         return aliases.ToArray();
     }
 
-    private (bool IsMandatory, ParameterSetMetadata[] ParameterSets) GetParameterAttributeMetadata(
+    private (
+        bool IsMandatory,
+        bool ValueFromPipeline,
+        bool ValueFromPipelineByPropertyName,
+        ParameterSetMetadata[] ParameterSets) GetParameterAttributeMetadata(
         ParameterSyntax parameter)
     {
         var commonMandatory = false;
+        var commonValueFromPipeline = false;
+        var commonValueFromPipelineByPropertyName = false;
         var parameterSets = new List<ParameterSetMetadata>();
         foreach (var attribute in parameter.Attributes.Where(attribute =>
             IsAttribute(attribute.Name.Text, "Parameter")))
         {
             string? parameterSetName = null;
             var mandatory = false;
+            var valueFromPipeline = false;
+            var valueFromPipelineByPropertyName = false;
             foreach (var argument in attribute.Arguments.OfType<AssignmentExpressionSyntax>())
             {
                 var targetName = GetAssignmentTargetName(argument);
@@ -609,12 +620,24 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                             "ParameterSetName must be a non-empty constant string.");
                     }
                 }
+                else if (string.Equals(targetName, "ValueFromPipeline", StringComparison.OrdinalIgnoreCase))
+                {
+                    valueFromPipeline = GetBooleanParameterAttributeValue(argument, "ValueFromPipeline");
+                }
+                else if (string.Equals(
+                    targetName, "ValueFromPipelineByPropertyName", StringComparison.OrdinalIgnoreCase))
+                {
+                    valueFromPipelineByPropertyName = GetBooleanParameterAttributeValue(
+                        argument, "ValueFromPipelineByPropertyName");
+                }
             }
 
             if (parameterSetName is null ||
                 parameterSetName.Equals("__AllParameterSets", StringComparison.OrdinalIgnoreCase))
             {
                 commonMandatory |= mandatory;
+                commonValueFromPipeline |= valueFromPipeline;
+                commonValueFromPipelineByPropertyName |= valueFromPipelineByPropertyName;
                 continue;
             }
             if (parameterSets.Any(set => set.Name.Equals(
@@ -626,9 +649,25 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
                     $"'{parameter.Variable.Text}'.");
                 continue;
             }
-            parameterSets.Add(new ParameterSetMetadata(parameterSetName, mandatory));
+            parameterSets.Add(new ParameterSetMetadata(
+                parameterSetName,
+                mandatory,
+                valueFromPipeline,
+                valueFromPipelineByPropertyName));
         }
-        return (commonMandatory, parameterSets.ToArray());
+        return (
+            commonMandatory,
+            commonValueFromPipeline,
+            commonValueFromPipelineByPropertyName,
+            parameterSets.ToArray());
+    }
+
+    private bool GetBooleanParameterAttributeValue(AssignmentExpressionSyntax argument, string propertyName)
+    {
+        if (argument.Expression is LiteralExpressionSyntax { Value: bool value }) return value;
+        _diagnostics.Report(
+            argument.Expression.Span, $"Parameter {propertyName} must be a constant Boolean value.");
+        return false;
     }
 
     private string? GetDefaultParameterSetName(FunctionDeclarationSyntax function)
@@ -918,7 +957,19 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
     private TypeSymbol BindPipeline(PipelineExpressionSyntax expression)
     {
         var type = TypeSymbol.Void;
-        foreach (var element in expression.Elements) type = BindExpression(element);
+        for (var index = 0; index < expression.Elements.Count; index++)
+        {
+            var previous = _hasPipelineInput;
+            _hasPipelineInput = index != 0;
+            try
+            {
+                type = BindExpression(expression.Elements[index]);
+            }
+            finally
+            {
+                _hasPipelineInput = previous;
+            }
+        }
         return type;
     }
 
@@ -1269,6 +1320,9 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
             supplied,
             function.Symbol.DefaultParameterSetName,
             out var selectedSetName);
+        var defersToPipelineBinding = _hasPipelineInput && function.Parameters.Any(parameter =>
+            AcceptsPipelineInput(parameter.Symbol));
+        if (defersToPipelineBinding && resolution != ParameterSetResolution.NoMatch) return;
         if (resolution is ParameterSetResolution.Ambiguous or ParameterSetResolution.NoMatch)
         {
             _diagnostics.Report(
@@ -1298,6 +1352,11 @@ internal sealed class SemanticModelBuilder(ISemanticResolver? resolver)
         yield return NormalizeParameterName(parameter.Name);
         foreach (var alias in parameter.Aliases) yield return alias;
     }
+
+    private static bool AcceptsPipelineInput(SemanticSymbol parameter) =>
+        parameter.ValueFromPipeline || parameter.ValueFromPipelineByPropertyName ||
+        parameter.ParameterSets.Any(parameterSet =>
+            parameterSet.ValueFromPipeline || parameterSet.ValueFromPipelineByPropertyName);
 
     private TypeSymbol BindMember(MemberAccessExpressionSyntax member) =>
         BindMember(member, observeProperty: true);
