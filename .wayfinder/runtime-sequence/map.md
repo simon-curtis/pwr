@@ -1,0 +1,46 @@
+---
+title: Complete the PowerShell-compatible runtime sequence
+label: wayfinder:map
+status: open
+---
+
+## Destination
+
+Implement the complete agreed runtime sequence with PowerShell-compatible
+observable behaviour across bytecode, interpreter fallback, persistent REPL
+sessions, and host commands, while retaining the repository's correctness,
+security, documentation, and performance gates.
+
+## Notes
+
+- This map explicitly carries execution through the map; its tickets produce
+  implementation commits, not planning-only decisions.
+- Work tickets in dependency order, one ticket per goal session.
+- Every ticket includes tests for bytecode and fallback paths where applicable,
+  current public/design documentation, zero-warning Release validation, the
+  vulnerability audit, fresh-publish required benchmarks, and an intentional
+  commit.
+- Preserve raw native-process argv and existing lazy pipeline behaviour.
+- Do not claim broad PowerShell or Python performance from a narrow fixture;
+  report each measured engine and workload precisely.
+
+## Decisions so far
+
+<!-- Closed ticket links and one-line resolution gists are appended here. -->
+
+## Not yet specified
+
+- Additional validation attributes exposed while implementing the initial
+  validation set may require follow-up tickets if their conversion ordering or
+  error semantics cannot be resolved inside the existing ticket.
+- Cross-program tail calls may expose session lifetime or function-redefinition
+  rules that require a sharper follow-up ticket.
+- Exception filters and non-local control flow through `finally` may expose
+  additional lowering questions after the core exception regions are working.
+
+## Out of scope
+
+- Modules, providers, remoting, jobs, workflows, classes, and the complete
+  built-in command catalog are outside this runtime sequence.
+- Asynchronous bounded pipeline backpressure remains a separate compatibility
+  effort.
