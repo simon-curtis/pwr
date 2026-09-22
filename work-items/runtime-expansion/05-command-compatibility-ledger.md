@@ -13,8 +13,8 @@ capability-gated rules in the
 ## Current gap
 
 `src/Pwr.LanguageServer/BuiltInCommands.json` and rich catalog overrides power
-editor features, while `EvaluationSession` separately registers three runtime
-intrinsics. A cataloged command can therefore look supported in hover and still
+editor features, while `EvaluationSession` separately registers runtime
+intrinsics and module bootstrap commands. A cataloged command can therefore look supported in hover and still
 fail at runtime. That split must end.
 
 ## Ledger schema

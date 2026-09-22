@@ -7,7 +7,6 @@ namespace Pwr.Language.Runtime.Providers;
 /// </summary>
 public sealed class ProviderSession
 {
-    private readonly EvaluationSession _session;
     private readonly ConcurrentDictionary<string, IPowerShellProvider> _providers =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ProviderDrive> _drives =
@@ -16,10 +15,10 @@ public sealed class ProviderSession
         new(StringComparer.OrdinalIgnoreCase);
     private readonly object _locationGate = new();
     private string _currentDrive = string.Empty;
+    private string? _lastFileSystemLocation;
 
     internal ProviderSession(EvaluationSession session)
     {
-        _session = session;
         BuiltInProviderRegistration.Register(this, session);
     }
 
@@ -68,7 +67,7 @@ public sealed class ProviderSession
             _locations[name] = initial;
             lock (_locationGate)
             {
-                if (_currentDrive.Length == 0 || isDefault) _currentDrive = name;
+                if (_currentDrive.Length == 0) _currentDrive = name;
             }
             return drive;
         }
@@ -111,8 +110,22 @@ public sealed class ProviderSession
         if (providerSeparator > 0)
         {
             provider = GetProvider(path[..providerSeparator]);
-            drive = GetDefaultDrive(provider.Name);
             path = path[(providerSeparator + 2)..];
+            drive = provider.Name.Equals("FileSystem", StringComparison.OrdinalIgnoreCase) && Path.IsPathFullyQualified(path)
+                ? GetFileSystemDrive(path) : GetDefaultDrive(provider.Name);
+            if (provider.Name.Equals("Registry", StringComparison.OrdinalIgnoreCase))
+            {
+                var separator = path.IndexOfAny(['/', '\\']);
+                var root = separator < 0 ? path : path[..separator];
+                var registryDrive = _drives.Values.FirstOrDefault(candidate =>
+                    candidate.ProviderName.Equals("Registry", StringComparison.OrdinalIgnoreCase) &&
+                    candidate.Root.Equals(root, StringComparison.OrdinalIgnoreCase));
+                if (registryDrive is not null)
+                {
+                    drive = registryDrive;
+                    path = separator < 0 ? "\\" : path[separator..];
+                }
+            }
         }
         else
         {
@@ -122,6 +135,11 @@ public sealed class ProviderSession
                 drive = GetDrive(path[..driveSeparator]);
                 provider = GetProvider(drive.ProviderName);
                 path = path[(driveSeparator + 1)..];
+            }
+            else if (path.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                drive = GetFileSystemDrive(path);
+                provider = GetProvider(drive.ProviderName);
             }
             else
             {
@@ -138,11 +156,14 @@ public sealed class ProviderSession
                 throw Error("HomeLocationNotSupported", ProviderErrorCategory.NotSupported,
                     $"Provider '{provider.Name}' does not define a home location.", original);
             path = path.Length == 1 ? home : CombineProviderPath(home, path[2..]);
+            if (provider.Name.Equals("FileSystem", StringComparison.OrdinalIgnoreCase) && drive.IsDefault &&
+                Path.IsPathFullyQualified(path)) drive = GetFileSystemDrive(path);
             current = string.Empty;
         }
+        var hadWildcards = !literal && ProviderWildcard.ContainsPattern(path);
+        if (!literal && !hadWildcards) path = ProviderWildcard.Unescape(path);
         var providerPath = Execute(() => navigation.NormalizePath(
             drive, path, current, allowNonexistent), original);
-        var hadWildcards = !literal && ContainsUnescapedWildcard(original);
         return new ResolvedProviderPath(
             provider,
             drive,
@@ -160,7 +181,8 @@ public sealed class ProviderSession
         bool allowNonexistent = false,
         CancellationToken cancellationToken = default)
     {
-        var resolved = ResolvePath(path, literal, allowNonexistent || !literal);
+        cancellationToken.ThrowIfCancellationRequested();
+        var resolved = ResolvePath(path, literal, allowNonexistent || !literal && ProviderWildcard.ContainsPattern(path));
         if (literal || !resolved.HadWildcards) return [resolved];
         var navigation = Require<INavigationProvider>(resolved.Provider, "Navigation");
         return Execute(() => navigation.ExpandPath(resolved.Drive, resolved.ProviderPath, cancellationToken)
@@ -187,6 +209,8 @@ public sealed class ProviderSession
         {
             _locations[selected.Drive.Name] = selected.ProviderPath;
             _currentDrive = selected.Drive.Name;
+            if (selected.Provider.Name.Equals("FileSystem", StringComparison.OrdinalIgnoreCase))
+                _lastFileSystemLocation = selected.ProviderPath;
         }
         return ToLocation(selected);
     }
@@ -202,10 +226,7 @@ public sealed class ProviderSession
     /// <summary>Returns a filesystem working directory suitable for a native child process.</summary>
     public string? GetNativeWorkingDirectory()
     {
-        var location = GetLocation();
-        return location.ProviderName.Equals("FileSystem", StringComparison.OrdinalIgnoreCase)
-            ? location.ProviderPath
-            : null;
+        lock (_locationGate) return _lastFileSystemLocation;
     }
 
     /// <summary>Gets all items for ordered input paths while retaining per-path errors.</summary>
@@ -223,9 +244,6 @@ public sealed class ProviderSession
             try
             {
                 var matches = ResolvePaths(input, literal, cancellationToken: cancellationToken);
-                if (matches.Count == 0)
-                    throw Error("PathNotFound", ProviderErrorCategory.ItemNotFound,
-                        $"Path '{input}' did not match an item.", input);
                 foreach (var path in matches)
                 {
                     var item = Require<IItemProvider>(path.Provider, "Item");
@@ -247,17 +265,26 @@ public sealed class ProviderSession
         bool recurse = false,
         string? filter = null,
         bool literal = false,
+        bool force = false,
+        CancellationToken cancellationToken = default)
+        => EnumerateChildren(path, recurse, filter, literal, force, cancellationToken).ToArray();
+
+    /// <summary>Streams children and releases the provider enumerator when consumers stop early.</summary>
+    public IEnumerable<ProviderItem> EnumerateChildren(
+        string path,
+        bool recurse = false,
+        string? filter = null,
+        bool literal = false,
+        bool force = false,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var output = new List<ProviderItem>();
         foreach (var resolved in ResolvePaths(path, literal, cancellationToken: cancellationToken))
         {
             var container = Require<IContainerProvider>(resolved.Provider, "Container");
-            output.AddRange(Execute(
-                () => container.GetChildren(resolved, recurse, filter, cancellationToken).ToArray(), path));
+            foreach (var item in Stream(() => container.GetChildren(resolved, recurse, filter, force, cancellationToken), path,
+                         cancellationToken)) yield return item;
         }
-        return output;
     }
 
     /// <summary>Reads item content through a provider capability.</summary>
@@ -265,14 +292,21 @@ public sealed class ProviderSession
         string path,
         bool literal = false,
         CancellationToken cancellationToken = default)
+        => EnumerateContent(path, literal, cancellationToken).ToArray();
+
+    /// <summary>Streams content without buffering the complete item or input file.</summary>
+    public IEnumerable<object?> EnumerateContent(
+        string path,
+        bool literal = false,
+        CancellationToken cancellationToken = default)
     {
-        var output = new List<object?>();
+        cancellationToken.ThrowIfCancellationRequested();
         foreach (var resolved in ResolvePaths(path, literal, cancellationToken: cancellationToken))
         {
             var provider = Require<IContentProvider>(resolved.Provider, "Content");
-            output.AddRange(Execute(() => provider.ReadContent(resolved, cancellationToken).ToArray(), path));
+            foreach (var item in Stream(() => provider.ReadContent(resolved, cancellationToken), path,
+                         cancellationToken)) yield return item;
         }
-        return output;
     }
 
     /// <summary>Writes item content through a provider capability.</summary>
@@ -283,6 +317,7 @@ public sealed class ProviderSession
         bool literal = false,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var resolved = ResolvePath(path, literal, allowNonexistent: true);
         var provider = Require<IContentProvider>(resolved.Provider, "Content");
         Execute(() =>
@@ -298,9 +333,75 @@ public sealed class ProviderSession
         bool literal = false,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var resolved = ResolvePath(path, literal);
         return Execute(() => Require<IPropertyProvider>(resolved.Provider, "Property")
             .GetProperties(resolved, cancellationToken), path);
+    }
+
+    /// <summary>Creates an item through its provider. Creation paths are literal.</summary>
+    public ProviderItem CreateItem(string path, object? value = null, bool force = false,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var resolved = ResolvePath(path, literal: true, allowNonexistent: true);
+        return Execute(() => Require<IItemProvider>(resolved.Provider, "Item")
+            .CreateItem(resolved, value, force, cancellationToken), path);
+    }
+
+    /// <summary>Creates a literal container through an explicitly supported provider capability.</summary>
+    public ProviderItem CreateContainer(string path, bool force = false, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var resolved = ResolvePath(path, literal: true, allowNonexistent: true);
+        return Execute(() => Require<IContainerCreationProvider>(resolved.Provider, "ContainerCreation")
+            .CreateContainer(resolved, force, cancellationToken), path);
+    }
+
+    /// <summary>Removes a literal item after the caller has authorized its side effects.</summary>
+    public void RemoveItem(string path, bool recurse = false, bool force = false,
+        CancellationToken cancellationToken = default)
+        => Mutate<IItemProvider>(path, "Item", (provider, resolved) =>
+            provider.RemoveItem(resolved, recurse, force, cancellationToken), cancellationToken);
+
+    /// <summary>Clears an existing literal item's content.</summary>
+    public void ClearContent(string path, CancellationToken cancellationToken = default)
+        => Mutate<IContentProvider>(path, "Content", (provider, resolved) =>
+            provider.ClearContent(resolved, cancellationToken), cancellationToken);
+
+    /// <summary>Sets a property on a literal provider item.</summary>
+    public void SetProperty(string path, string name, object? value, CancellationToken cancellationToken = default)
+        => Mutate<IPropertyProvider>(path, "Property", (provider, resolved) =>
+            provider.SetProperty(resolved, name, value, cancellationToken), cancellationToken);
+
+    /// <summary>Creates a dynamic property on a literal provider item.</summary>
+    public void CreateProperty(string path, string name, object? value, CancellationToken cancellationToken = default)
+        => Mutate<IDynamicPropertyProvider>(path, "DynamicProperty", (provider, resolved) =>
+            provider.CreateProperty(resolved, name, value, cancellationToken), cancellationToken);
+
+    /// <summary>Removes a dynamic property from a literal provider item.</summary>
+    public void RemoveProperty(string path, string name, CancellationToken cancellationToken = default)
+        => Mutate<IDynamicPropertyProvider>(path, "DynamicProperty", (provider, resolved) =>
+            provider.RemoveProperty(resolved, name, cancellationToken), cancellationToken);
+
+    private void Mutate<T>(string path, string capability, Action<T, ResolvedProviderPath> action,
+        CancellationToken cancellationToken) where T : class
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var resolved = ResolvePath(path, literal: true);
+        Execute(() => { action(Require<T>(resolved.Provider, capability), resolved); return true; }, path);
+    }
+
+    private static IEnumerable<T> Stream<T>(Func<IEnumerable<T>> source, object? target,
+        CancellationToken cancellationToken)
+    {
+        using var enumerator = Execute(() => source().GetEnumerator(), target);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Execute(enumerator.MoveNext, target)) yield break;
+            yield return enumerator.Current;
+        }
     }
 
     /// <summary>Gets provider-supplied dynamic parameters after path resolution.</summary>
@@ -356,6 +457,8 @@ public sealed class ProviderSession
 
     private ProviderDrive GetDefaultDrive(string providerName)
     {
+        var provider = GetProvider(providerName);
+        if (provider is PlatformProvider unavailable) unavailable.EnsureSupported();
         var drive = _drives.Values.Where(candidate =>
                 candidate.ProviderName.Equals(providerName, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(candidate => candidate.IsDefault)
@@ -363,6 +466,22 @@ public sealed class ProviderSession
             .FirstOrDefault();
         return drive ?? throw Error("ProviderHasNoDrive", ProviderErrorCategory.DriveNotFound,
             $"Provider '{providerName}' has no drive.", providerName);
+    }
+
+    private ProviderDrive GetFileSystemDrive(string path)
+    {
+        var root = Path.GetPathRoot(path)!;
+        var existing = _drives.Values.FirstOrDefault(drive =>
+            drive.ProviderName.Equals("FileSystem", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(drive.Root, root, OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+        if (existing is not null) return existing;
+        lock (_locationGate)
+        {
+            var name = "FileSystem-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(root.ToUpperInvariant())))[..16];
+            return _drives.TryGetValue(name, out existing) ? existing : NewDrive(name, "FileSystem", root);
+        }
     }
 
     private static int FindDriveSeparator(string path)
@@ -374,18 +493,6 @@ public sealed class ProviderSession
 
     private static string CombineProviderPath(string parent, string child) =>
         parent.TrimEnd('/', '\\') + "/" + child.TrimStart('/', '\\');
-
-    private static bool ContainsUnescapedWildcard(string path)
-    {
-        var escaped = false;
-        foreach (var character in path)
-        {
-            if (escaped) { escaped = false; continue; }
-            if (character == '`') { escaped = true; continue; }
-            if (character is '*' or '?' or '[') return true;
-        }
-        return false;
-    }
 
     private static string FormatDisplayPath(ProviderDrive drive, string providerPath)
     {

@@ -8,18 +8,42 @@ defer it to the final audit.
 
 ## Required commands
 
+Run the reproducible correctness gate with
+`pwsh -NoProfile -File scripts/Validate-Runtime.ps1`. The checked-in GitHub
+Actions workflow runs it on Windows, Ubuntu, and macOS. Remote workflow results
+are required as platform evidence; adding the workflow alone is not proof that
+all three platforms pass. Action revisions are pinned to reviewed upstream
+release refs; repository permissions are read-only.
+
+Use `-Benchmarks` on Windows for the complete gate, including a new Release
+publish and all prescribed process/parser/analysis/runtime/provider probes.
+Use `-CorpusCount 1000` for an explicit smoke check; milestone evidence still
+requires the full corpus. Benchmark comparisons remain same-machine evidence,
+not comparisons between hosted CI machines.
+
+The script parses NuGet audit JSON and fails for listed vulnerable/deprecated
+packages. The bare `dotnet list package` command can succeed while reporting
+findings, so its exit code alone is not the security gate.
+
 ```powershell
 dotnet build Pwr.slnx -c Release
-dotnet test Pwr.slnx -c Release --no-build
+dotnet test --solution Pwr.slnx -c Release --no-build
 dotnet format Pwr.slnx --verify-no-changes --no-restore
 dotnet list Pwr.slnx package --vulnerable --include-transitive
 dotnet list Pwr.slnx package --deprecated --include-transitive
 Push-Location editors/vscode; npm audit --omit=dev; npm audit; Pop-Location
 ```
 
-Once the corpus project is integrated, add deterministic smoke/full shard
-commands here and in CI. A generated 100,000-script pass supplements targeted
-compatibility tests; it does not replace them.
+The corpus is integrated. Run its smoke and full gates with:
+
+```powershell
+dotnet run --project tests/Pwr.Corpus -c Release -- --count 1000
+dotnet run --project tests/Pwr.Corpus -c Release -- --count 100000
+```
+
+Use `--shard-count 4 --shard-index 0` through index `3` to split the full gate
+deterministically. A generated corpus pass supplements targeted compatibility
+tests; it does not replace them.
 
 ## Mandatory fresh benchmarks
 

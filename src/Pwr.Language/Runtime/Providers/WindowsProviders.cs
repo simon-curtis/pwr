@@ -4,7 +4,7 @@ using Microsoft.Win32;
 
 namespace Pwr.Language.Runtime.Providers;
 
-internal abstract class WindowsReadOnlyProvider : IPowerShellProvider, IItemProvider,
+internal abstract class WindowsStoreProvider : IPowerShellProvider, IItemProvider,
     IContainerProvider, INavigationProvider, IPropertyProvider
 {
     public abstract string Name { get; }
@@ -40,35 +40,55 @@ internal abstract class WindowsReadOnlyProvider : IPowerShellProvider, IItemProv
     public string GetChildName(ProviderDrive drive, string path) => Split(path).LastOrDefault() ?? string.Empty;
     public string? GetHomePath(ProviderDrive drive) => null;
     public IEnumerable<string> ExpandPath(ProviderDrive drive, string path,
-        CancellationToken cancellationToken = default) => [];
+        CancellationToken cancellationToken = default)
+    {
+        var parts = Split(path);
+        foreach (var match in Expand(string.Empty, 0)) yield return match;
+
+        IEnumerable<string> Expand(string parent, int index)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (index == parts.Length) { yield return parent; yield break; }
+            var resolved = new ResolvedProviderPath(this, drive, parent, parent, path, true, false);
+            var matches = ProviderWildcard.Compile(parts[index], ignoreCase: true);
+            foreach (var child in ReadChildren(resolved, cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!matches(child.Name)) continue;
+                foreach (var match in Expand(child.Path, index + 1)) yield return match;
+            }
+        }
+    }
     public ProviderItem GetItem(ResolvedProviderPath path, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         return ReadItem(path);
     }
-    public ProviderItem CreateItem(ResolvedProviderPath path, object? value, bool force,
+    public virtual ProviderItem CreateItem(ResolvedProviderPath path, object? value, bool force,
         CancellationToken cancellationToken = default) => throw ReadOnly(path.ProviderPath);
-    public void RemoveItem(ResolvedProviderPath path, bool recurse, bool force,
+    public virtual void RemoveItem(ResolvedProviderPath path, bool recurse, bool force,
         CancellationToken cancellationToken = default) => throw ReadOnly(path.ProviderPath);
     public bool IsContainer(ResolvedProviderPath path, CancellationToken cancellationToken = default) =>
-        ReadItem(path).IsContainer;
+        GetItem(path, cancellationToken).IsContainer;
     public IEnumerable<ProviderItem> GetChildren(ResolvedProviderPath path, bool recurse, string? filter,
-        CancellationToken cancellationToken = default)
+        bool force = false, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var matches = filter is null ? null : ProviderWildcard.Compile(filter, ignoreCase: true);
         foreach (var child in ReadChildren(path, cancellationToken))
         {
-            if (filter is null || System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(
-                    filter, child.Name, ignoreCase: true)) yield return child;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (matches is null || matches(child.Name)) yield return child;
             if (recurse && child.IsContainer)
             {
                 var nestedPath = path with { ProviderPath = child.Path };
-                foreach (var nested in GetChildren(nestedPath, true, filter, cancellationToken)) yield return nested;
+                foreach (var nested in GetChildren(nestedPath, true, filter, force, cancellationToken)) yield return nested;
             }
         }
     }
     public IReadOnlyDictionary<string, object?> GetProperties(ResolvedProviderPath path,
-        CancellationToken cancellationToken = default) => ReadItem(path).Properties!;
-    public void SetProperty(ResolvedProviderPath path, string name, object? value,
+        CancellationToken cancellationToken = default) => GetItem(path, cancellationToken).Properties!;
+    public virtual void SetProperty(ResolvedProviderPath path, string name, object? value,
         CancellationToken cancellationToken = default) => throw ReadOnly(path.ProviderPath);
 
     protected ProviderException Missing(string path) => ProviderSession.Error("PathNotFound",
@@ -80,10 +100,80 @@ internal abstract class WindowsReadOnlyProvider : IPowerShellProvider, IItemProv
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class RegistryProvider : WindowsReadOnlyProvider
+internal sealed class RegistryProvider : WindowsStoreProvider, IDynamicPropertyProvider
 {
     public override string Name => "Registry";
     public override string Description => "Windows registry keys and values";
+
+    public override ProviderItem CreateItem(ResolvedProviderPath path, object? value, bool force,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (path.ProviderPath.Length == 0) throw RootMutation(path);
+        using var root = OpenRoot(path.Drive.Root);
+        using (var existing = root.OpenSubKey(FullPath(path.Drive.Root, path.ProviderPath)))
+        {
+            if (existing is not null && !force)
+                throw ProviderSession.Error("ItemAlreadyExists", ProviderErrorCategory.ItemAlreadyExists,
+                    $"Registry key '{path.ProviderPath}' already exists.", path.ProviderPath);
+        }
+        var keyPath = FullPath(path.Drive.Root, path.ProviderPath);
+        if (force) root.DeleteSubKeyTree(keyPath, throwOnMissingSubKey: false);
+        using var key = root.CreateSubKey(keyPath);
+        if (value is not null) key.SetValue(string.Empty, value);
+        return Item(path, key, GetName(path.ProviderPath));
+    }
+
+    public override void RemoveItem(ResolvedProviderPath path, bool recurse, bool force,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (path.ProviderPath.Length == 0) throw RootMutation(path);
+        using var root = OpenRoot(path.Drive.Root);
+        var keyPath = FullPath(path.Drive.Root, path.ProviderPath);
+        using (var existing = root.OpenSubKey(keyPath))
+        {
+            if (existing is null) throw Missing(path.ProviderPath);
+            if (!recurse && existing.SubKeyCount > 0)
+                throw ProviderSession.Error("RegistryKeyHasChildren", ProviderErrorCategory.InvalidOperation,
+                    "Removing a key with children requires recursion.", path.ProviderPath);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (recurse) root.DeleteSubKeyTree(keyPath);
+        else root.DeleteSubKey(keyPath);
+    }
+
+    public override void SetProperty(ResolvedProviderPath path, string name, object? value,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var key = Open(path.Drive.Root, path.ProviderPath, writable: true) ?? throw Missing(path.ProviderPath);
+        key.SetValue(name, value ?? string.Empty);
+    }
+
+    public void CreateProperty(ResolvedProviderPath path, string name, object? value,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var key = Open(path.Drive.Root, path.ProviderPath, writable: true) ?? throw Missing(path.ProviderPath);
+        if (key.GetValueNames().Contains(name, StringComparer.OrdinalIgnoreCase))
+            throw ProviderSession.Error("PropertyAlreadyExists", ProviderErrorCategory.ItemAlreadyExists,
+                $"Registry value '{name}' already exists.", name);
+        key.SetValue(name, value ?? string.Empty);
+    }
+
+    public void RemoveProperty(ResolvedProviderPath path, string name,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var key = Open(path.Drive.Root, path.ProviderPath, writable: true) ?? throw Missing(path.ProviderPath);
+        if (!key.GetValueNames().Contains(name, StringComparer.OrdinalIgnoreCase)) throw Missing(name);
+        key.DeleteValue(name);
+    }
+
+    private static ProviderException RootMutation(ResolvedProviderPath path) => ProviderSession.Error(
+        "RegistryRootMutationNotSupported", ProviderErrorCategory.InvalidOperation,
+        "The root of a registry drive cannot be created or removed.", path.OriginalPath);
 
     protected override ProviderItem ReadItem(ResolvedProviderPath path)
     {
@@ -110,23 +200,41 @@ internal sealed class RegistryProvider : WindowsReadOnlyProvider
     {
         var properties = key.GetValueNames().ToDictionary(valueName => valueName,
             valueName => key.GetValue(valueName), StringComparer.OrdinalIgnoreCase);
-        properties["SubKeyCount"] = key.SubKeyCount;
-        properties["ValueCount"] = key.ValueCount;
         return new(name, path.ProviderPath, Name, path.Drive.Name, true, key.Name, properties);
     }
 
-    private static RegistryKey? Open(string root, string path)
+    private static RegistryKey? Open(string root, string path, bool writable = false)
     {
-        var hive = root.Equals("HKEY_CURRENT_USER", StringComparison.OrdinalIgnoreCase)
-            ? Registry.CurrentUser : Registry.LocalMachine;
-        return path.Length == 0 ? hive : hive.OpenSubKey(path);
+        using var hive = OpenRoot(root);
+        return hive.OpenSubKey(FullPath(root, path), writable);
+    }
+    private static RegistryKey OpenRoot(string root)
+    {
+        var hiveName = root.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        var hive = hiveName?.ToUpperInvariant() switch
+        {
+            "HKEY_CURRENT_USER" or "HKCU" => RegistryHive.CurrentUser,
+            "HKEY_LOCAL_MACHINE" or "HKLM" => RegistryHive.LocalMachine,
+            "HKEY_CLASSES_ROOT" or "HKCR" => RegistryHive.ClassesRoot,
+            "HKEY_USERS" or "HKU" => RegistryHive.Users,
+            "HKEY_CURRENT_CONFIG" or "HKCC" => RegistryHive.CurrentConfig,
+            _ => throw ProviderSession.Error("InvalidRegistryRoot", ProviderErrorCategory.InvalidPath,
+                $"Unknown registry hive '{hiveName}'.", root),
+        };
+        return RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+    }
+    private static string FullPath(string root, string path)
+    {
+        var separator = root.IndexOfAny(['/', '\\']);
+        var prefix = separator < 0 ? string.Empty : root[(separator + 1)..].Trim('/', '\\').Replace('/', '\\');
+        return Join(prefix, path);
     }
     private static string GetName(string path) => path.Length == 0 ? string.Empty : path[(path.LastIndexOf('\\') + 1)..];
     private static string Join(string parent, string child) => parent.Length == 0 ? child : parent + "\\" + child;
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class CertificateProvider : WindowsReadOnlyProvider
+internal sealed class CertificateProvider : WindowsStoreProvider
 {
     public override string Name => "Certificate";
     public override string Description => "Windows certificate stores";
@@ -137,11 +245,20 @@ internal sealed class CertificateProvider : WindowsReadOnlyProvider
         if (parts.Length == 0) return Item(path, string.Empty, true, null);
         if (!TryLocation(parts[0], out var location)) throw Missing(path.ProviderPath);
         if (parts.Length == 1) return Item(path, parts[0], true, location);
+        if (parts.Length > 3) throw Missing(path.ProviderPath);
         using var store = OpenStore(parts[1], location);
         if (parts.Length == 2) return Item(path, parts[1], true, store.Name);
-        var certificate = store.Certificates.Find(X509FindType.FindByThumbprint, parts[2], validOnly: false)
-            .OfType<X509Certificate2>().FirstOrDefault() ?? throw Missing(path.ProviderPath);
-        return Item(path, certificate.Thumbprint, false, certificate);
+        var certificates = store.Certificates;
+        try
+        {
+            var certificate = certificates.FirstOrDefault(candidate =>
+                candidate.Thumbprint.Equals(parts[2], StringComparison.OrdinalIgnoreCase)) ?? throw Missing(path.ProviderPath);
+            return Item(path, certificate.Thumbprint, false, Snapshot(certificate));
+        }
+        finally
+        {
+            foreach (var certificate in certificates) certificate.Dispose();
+        }
     }
 
     protected override IEnumerable<ProviderItem> ReadChildren(ResolvedProviderPath path,
@@ -157,7 +274,10 @@ internal sealed class CertificateProvider : WindowsReadOnlyProvider
         if (!TryLocation(parts[0], out var location)) throw Missing(path.ProviderPath);
         if (parts.Length == 1)
         {
-            foreach (var name in Enum.GetNames<StoreName>())
+            using var hive = RegistryKey.OpenBaseKey(location == StoreLocation.CurrentUser
+                ? RegistryHive.CurrentUser : RegistryHive.LocalMachine, RegistryView.Default);
+            using var stores = hive.OpenSubKey(@"Software\Microsoft\SystemCertificates");
+            foreach (var name in stores?.GetSubKeyNames() ?? [])
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 yield return Item(path with { ProviderPath = parts[0] + "\\" + name }, name, true, name);
@@ -166,11 +286,19 @@ internal sealed class CertificateProvider : WindowsReadOnlyProvider
         }
         if (parts.Length != 2) yield break;
         using var store = OpenStore(parts[1], location);
-        foreach (var certificate in store.Certificates.OfType<X509Certificate2>())
+        var certificates = store.Certificates;
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            yield return Item(path with { ProviderPath = path.ProviderPath + "\\" + certificate.Thumbprint },
-                certificate.Thumbprint, false, certificate);
+            foreach (var certificate in certificates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return Item(path with { ProviderPath = path.ProviderPath + "\\" + certificate.Thumbprint },
+                    certificate.Thumbprint, false, Snapshot(certificate));
+            }
+        }
+        finally
+        {
+            foreach (var certificate in certificates) certificate.Dispose();
         }
     }
 
@@ -179,10 +307,13 @@ internal sealed class CertificateProvider : WindowsReadOnlyProvider
         new Dictionary<string, object?>
         {
             ["Name"] = name,
-            ["Subject"] = value is X509Certificate2 certificate ? certificate.Subject : null,
-            ["Thumbprint"] = value is X509Certificate2 item ? item.Thumbprint : null,
-            ["NotAfter"] = value is X509Certificate2 dated ? dated.NotAfter : null,
+            ["Subject"] = value is ProviderCertificateInfo certificate ? certificate.Subject : null,
+            ["Thumbprint"] = value is ProviderCertificateInfo item ? item.Thumbprint : null,
+            ["NotAfter"] = value is ProviderCertificateInfo dated ? dated.NotAfter : null,
         });
+    private static ProviderCertificateInfo Snapshot(X509Certificate2 certificate) => new(
+        certificate.Subject, certificate.Issuer, certificate.Thumbprint,
+        certificate.NotBefore, certificate.NotAfter, certificate.HasPrivateKey);
     private static string[] Parts(string path) => path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
     private static bool TryLocation(string name, out StoreLocation location)
     {
@@ -193,7 +324,15 @@ internal sealed class CertificateProvider : WindowsReadOnlyProvider
     private static X509Store OpenStore(string name, StoreLocation location)
     {
         var store = new X509Store(name, location);
-        store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
-        return store;
+        try
+        {
+            store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+            return store;
+        }
+        catch
+        {
+            store.Dispose();
+            throw;
+        }
     }
 }

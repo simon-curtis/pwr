@@ -1,0 +1,19 @@
+{
+  "PowerShellVersion": "7.6.0",
+  "OS": "Microsoft Windows 10.0.26200",
+  "Source": "scripts/Probe-ProviderCompatibility.ps1",
+  "SegmentedWildcardNames": [
+    "a.txt",
+    "b.txt"
+  ],
+  "EscapedPathContent": "brackets",
+  "LiteralPathContent": "backtick",
+  "UnmatchedWildcardCount": 0,
+  "NullVariableRemoved": true,
+  "NativeDirectoryRetainedAcrossProviders": true,
+  "RegistryInitial": 42,
+  "RegistryUserMetadataName": "user value",
+  "RegistryUpdated": 43,
+  "RegistryValueRemoved": true,
+  "Tests": "tests/Pwr.Language.Tests/ProviderRuntimeTests.cs"
+}

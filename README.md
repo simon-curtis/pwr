@@ -158,10 +158,49 @@ tree interpreter. PowerShell typed catch filters and catch automatic
 variables are implemented for script and eligible runtime failures; PowerShell
 does not use C#-style `catch when` clauses. The built-in command catalog is broader
 than the native command implementations. Script and manifest modules are
-supported; providers, remoting, jobs, workflows, classes, and arbitrary
-PowerShell binary-module assemblies remain outside this runtime sequence.
+supported. Providers and drives have a public host API described below;
+the provider-backed command families are still being implemented. Remoting,
+jobs, workflows, runtime classes, and arbitrary PowerShell binary-module
+assemblies remain unimplemented.
 Binary modules require an explicit PWR adapter contract rather than compatibility
 with PowerShell's internal CLR APIs.
+
+### Providers and drives
+
+`EvaluationSession.Providers` owns the session's provider registry, drives, and
+current locations. Initial location remains the process's starting directory;
+mounting another drive does not change it. Native child processes receive the
+session's last filesystem location through `ProcessStartInfo.WorkingDirectory`, including
+after switching to another provider, without
+changing the parent process directory. Windows filesystem drive letters,
+`Temp:`, `Env:`, `Variable:`, `Function:`, `Alias:`, `HKCU:`, `HKLM:`, and `Cert:`
+are available where supported. Registry and Certificate requests on other
+platforms produce explicit unsupported-platform errors.
+
+Hosts can resolve literal or wildcard paths, create files and containers,
+read/write/clear content, enumerate children, and operate on supported item
+properties through the provider capability interfaces. Wildcards include
+escaped metacharacters, character sets/ranges, and multiple path segments.
+`EnumerateChildren()` and `EnumerateContent()` stream results and dispose their
+readers on early termination; `GetChildren()` and `ReadContent()` explicitly
+materialize them. Cancellation is checked before opening/truncating content.
+Filesystem enumeration omits hidden/system entries unless `force: true` and
+does not recurse through directory links. Constrained drives check expanded
+paths and link targets before operations; this is not an OS sandbox against
+concurrent adversarial filesystem mutation.
+
+Registry supports isolated drive roots, key creation/removal, and value
+creation/update/removal. Certificate browsing returns detached public
+`ProviderCertificateInfo` metadata and releases native certificate handles;
+certificate mutation remains unsupported. Function provider creation and full
+PowerShell content/drive command options remain pending. These APIs do not yet
+imply complete `Get-ChildItem`, `Set-Content`, or other cmdlet compatibility.
+
+Recorded PowerShell probes are in
+[`work-items/runtime-expansion/provider-probes.json`](work-items/runtime-expansion/provider-probes.json).
+Regenerate them with `pwsh -NoProfile -File scripts/Probe-ProviderCompatibility.ps1`.
+The Windows provider tests use `pwsh` to create temporary junctions without
+requiring symlink privileges.
 
 ### Modules and session scopes
 
@@ -264,6 +303,12 @@ dotnet build Pwr.slnx
 dotnet test --solution Pwr.slnx
 dotnet run --project src/Pwr.Cli -- --typed -c "let `$x: int = 6 * 7; `$x"
 ```
+
+Run `pwsh -NoProfile -File scripts/Validate-Runtime.ps1` for the Release build,
+test suite, full deterministic corpus, formatting, dependency audits, and
+extension compilation. Add `-Benchmarks` on Windows to publish fresh and run
+the required performance probes. The checked-in CI workflow uses the same
+correctness gate on Windows, Ubuntu, and macOS.
 
 Parse a script without binding or executing it:
 
@@ -370,6 +415,17 @@ The probe reports median/P95 completion latency, records per second, maximum
 buffer occupancy, and managed bytes allocated per execution for each workload.
 Native results include process startup and use `pwsh` as a cross-platform stdin/
 stdout streaming fixture; they are not general command-performance claims.
+
+Measure provider enumeration, early content termination, and wildcard resolution
+over a generated temporary fixture (setup is excluded, provider filesystem I/O
+is included):
+
+```powershell
+dotnet run --project benchmarks/Pwr.Benchmarks -c Release -- --profile-provider --records 1000 --warmup 10 --iterations 100
+```
+
+This reports median/P95 latency and managed bytes per operation. It is a provider
+API workload, not a PowerShell command comparison.
 
 ## VS Code language server
 

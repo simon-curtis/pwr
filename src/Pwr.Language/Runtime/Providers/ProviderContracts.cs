@@ -66,6 +66,14 @@ public interface IContainerProvider
         ResolvedProviderPath path,
         bool recurse,
         string? filter,
+        bool force = false,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>Creates provider containers without treating them as content items.</summary>
+public interface IContainerCreationProvider
+{
+    ProviderItem CreateContainer(ResolvedProviderPath path, bool force,
         CancellationToken cancellationToken = default);
 }
 
@@ -211,3 +219,8 @@ public sealed record ProviderLocation(
     string ProviderName,
     string ProviderPath,
     string DisplayPath);
+
+/// <summary>Detached public certificate metadata; no certificate handle or private key is retained.</summary>
+public sealed record ProviderCertificateInfo(
+    string Subject, string Issuer, string Thumbprint, DateTime NotBefore, DateTime NotAfter,
+    bool HasPrivateKey);

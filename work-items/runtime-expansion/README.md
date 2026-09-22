@@ -14,21 +14,19 @@ raw native-process arguments, and measured performance advantage.
 
 - Exception filters and catchable runtime failures are complete in commit
   `5b17e2d`.
-- Predicate-switch bytecode has an in-progress checkpoint in commit `958aa84`.
-  Its Wayfinder ticket remains open because the full compatibility matrix,
-  documentation, benchmarks, and closing commit are not complete.
-- The language runtime currently has only three built-in commands implemented
-  directly: `Write-Output`, `Write-Error`, and `Out-String`.
+- Predicate-switch bytecode is complete in commit `2658f07`.
+- The runtime has `Write-Output`, `Write-Error`, and `Out-String` intrinsics,
+  plus module and alias bootstrap commands described in WI-03.
 - The language server has a generated built-in command catalog, but that
   catalog is not yet an executable runtime registry.
-- Pipelines are lazy and synchronous. Native stdin/stdout is concurrent, but
-  managed and native stages use bounded asynchronous backpressure while wholly
+- Asynchronous managed and native stages use bounded backpressure while wholly
   synchronous managed pipelines retain direct pull execution.
-- Modules, providers, runtime classes, runspaces/jobs, remoting, and workflows
-  do not yet have runtime implementations.
-- A concurrent `tests/Pwr.Corpus` project is present locally. It should become
-  a required deterministic stress gate once its owning change is integrated;
-  this folder does not modify or claim ownership of it.
+- Modules and scope isolation are complete in commit `3c2bb90`.
+- Provider/drive host APIs and tests are implemented; WI-04 remains in progress
+  until its remaining compatibility requirements and evidence are complete.
+- Runtime classes, runspaces/jobs, remoting, and workflows remain unimplemented.
+- `tests/Pwr.Corpus` is integrated in the solution and supplies a deterministic
+  100,000-case parser/runtime gate alongside targeted tests.
 
 ## Dependency route
 
@@ -59,11 +57,11 @@ WI-12 REPL/host compatibility and WI-13 quality gates apply to all│
 | WI-01 | [Finish native predicate-switch bytecode](01-predicate-switch-bytecode.md) | Complete | Exception runtime |
 | WI-02 | [Add bounded asynchronous pipelines](02-bounded-async-pipelines.md) | Complete | Exception runtime |
 | WI-03 | [Implement modules and scope isolation](03-modules-and-scopes.md) | Complete | Exception runtime |
-| WI-04 | [Implement providers and drives](04-providers-and-drives.md) | Blocked | WI-03 |
+| WI-04 | [Implement providers and drives](04-providers-and-drives.md) | In progress | WI-03 |
 | WI-05 | [Create the executable command compatibility ledger](05-command-compatibility-ledger.md) | Blocked | WI-03, WI-04 |
 | WI-06 | [Implement core object and stream commands](06-core-command-families.md) | Blocked | WI-02, WI-05 |
 | WI-07 | [Implement provider-backed commands](07-provider-command-families.md) | Blocked | WI-02, WI-04, WI-05 |
-| WI-08 | [Implement runtime classes and enums](08-classes-and-enums.md) | Blocked | WI-03 |
+| WI-08 | [Implement runtime classes and enums](08-classes-and-enums.md) | Ready | WI-03 |
 | WI-09 | [Implement runspaces and jobs](09-runspaces-and-jobs.md) | Blocked | WI-02, WI-03, WI-05 |
 | WI-10 | [Implement remoting](10-remoting.md) | Blocked | WI-05, WI-09 |
 | WI-11 | [Implement durable workflows](11-workflows.md) | Blocked | WI-08, WI-09, WI-10 |

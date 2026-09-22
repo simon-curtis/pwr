@@ -29,6 +29,11 @@ if (args.Contains("--profile-pipeline", StringComparer.Ordinal))
     return PipelineProbe.Run(args);
 }
 
+if (args.Contains("--profile-provider", StringComparer.Ordinal))
+{
+    return ProviderProbe.Run(args);
+}
+
 var options = Options.Parse(args, defaultFixture);
 if (!File.Exists(options.ScriptPath))
 {
